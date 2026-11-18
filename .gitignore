@@ -1,0 +1,35 @@
+# ============================================
+# Dati sanitari personali: NON vanno mai su GitHub
+# ============================================
+
+# Cartelle con dati personali e risultati delle analisi
+data/
+results/
+
+# Tutti i CSV, tranne quelli del progetto (servono per la parte IRL)
+*.csv
+!expert_trajectories.csv
+!learned_rewards.csv
+
+# Export di LibreView e Garmin salvati per errore fuori da data/
+*[Gg]lucose*
+*[Ll]ibre*
+*[Gg]armin*.json
+*.fit
+
+# Credenziali (password, token di LibreLinkUp e Garmin)
+.env
+*.env
+.garminconnect/
+tokens/
+
+# ============================================
+# File generati da Python e dal sistema
+# ============================================
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
