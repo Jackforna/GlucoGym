@@ -1,12 +1,17 @@
 import gymnasium as gym
 from gymnasium import spaces
 import numpy as np
-import random
 
-class Gluco_env2(gym.Env):
+class Gluco_env(gym.Env):
 
-    def __init__(self):
-        super(Gluco_env2, self).__init__()
+    def __init__(self, randomize_patient=True, episode_days=7):
+        super(Gluco_env, self).__init__()
+
+        # Se True, ad ogni reset viene estratto un paziente virtuale diverso (ISF e CR casuali)
+        self.randomize_patient = randomize_patient
+        # Durata massima di un episodio (1 step = 1 ora), oltre la quale l'episodio viene troncato
+        self.max_steps = episode_days * 24
+        self.steps = 0
 
         # --- AZIONI (Mantenute Discrete Multi-Dimensionali) ---
         # 0: Bolus Insulina (0-20 step). 1 step = 0.5 U. Max 10.0 U.
@@ -19,8 +24,10 @@ class Gluco_env2(gym.Env):
         # 1: Trend (Variazione rispetto allo step prima)
         # 2: IOB (Insulin On Board) - Quanta insulina è ancora attiva nel corpo
         # 3: COB (Carbs On Board) - Quanti carboidrati devo ancora digerire
+        # 4: ISF del paziente (Normalizzato) - noto al paziente, serve per adattare le dosi
+        # 5: CR del paziente (Normalizzato)
         self.observation_space = spaces.Box(
-            low=-1.0, high=5.0, shape=(4,), dtype=np.float32
+            low=-5.0, high=5.0, shape=(6,), dtype=np.float32
         )
 
         self.state = [110, 0, 0]
@@ -30,6 +37,9 @@ class Gluco_env2(gym.Env):
         self.ISF = 40.0 
         # CR (Rapporto Carboidrati): 15g alzano la glicemia di 35 mg/dL (circa)
         self.CR_factor = 2.3 # mg/dL per grammo
+        # Range dei pazienti virtuali estratti a ogni reset
+        self.ISF_range = (25.0, 60.0)
+        self.CR_range = (1.6, 3.2)
         # Basale necessaria: Il fegato produce ~10 mg/dL/h. Serve 0.25 U/h per coprirlo.
         self.liver_output = 10.0 
         self.ideal_basal = self.liver_output / (self.ISF / 4.0) # Approssimazione per step orario
@@ -66,7 +76,7 @@ class Gluco_env2(gym.Env):
         
         if self._should_eat_meal():
             # Carbo complessi (assorbimento lento)
-            carbs = random.uniform(40, 100)
+            carbs = self.np_random.uniform(40, 100)
             self.active_meals.append({'amount': carbs, 'hour_ago': 0, 'type': 'slow'})
             self.state[2] = carbs
         
@@ -78,7 +88,7 @@ class Gluco_env2(gym.Env):
         # Il fegato alza la glicemia costantemente. La basale (qui assunta perfetta o gestita altrove) la abbassa.
         # Assumiamo che l'agente controlli solo i BOLI. La basale è fissa e copre il fegato.
         # Introduciamo un leggero "drift" (errore basale) casuale.
-        basal_drift = random.uniform(-10, 10) #cambio della glicemia in un'ora
+        basal_drift = self.np_random.uniform(-10, 10) #cambio della glicemia in un'ora
         self.gluco_level += basal_drift 
 
         # --- B. Curva Insulina (Novorapid/Humalog Model) ---
@@ -168,10 +178,11 @@ class Gluco_env2(gym.Env):
         trend = self.gluco_level - self.prev_gluco
         self.prev_gluco = self.gluco_level
         self.hour = (self.hour + 1) % 24
+        self.steps += 1
 
         # 5. REWARD FUNCTION (Adattata al ritardo)
         terminated = False
-        truncated = False
+        truncated = self.steps >= self.max_steps
         
         # Morte Clinica
         if self.gluco_level < 20 or self.gluco_level >= 590:
@@ -185,7 +196,16 @@ class Gluco_env2(gym.Env):
         self.rew_arr.append(reward)
         self.gluco_arr.append(self.gluco_level)
         
-        return self._get_obs(total_iob, total_cob, trend), float(reward), terminated, truncated, {} #per il test inserire self.state
+        info = {
+            'glucose': self.gluco_level,
+            'insulin': insulin_dose,
+            'sugar': sugar_dose,
+            'iob': total_iob,
+            'cob': total_cob,
+            'hour': self.hour,
+        }
+
+        return self._get_obs(total_iob, total_cob, trend), float(reward), terminated, truncated, info
 
     def _should_eat_meal(self):
         # Generatore pasti probabilistico basato sull'ora
@@ -202,7 +222,7 @@ class Gluco_env2(gym.Env):
         if len(self.active_meals) > 0:
             prob = 0.0
             
-        return random.random() < prob
+        return self.np_random.random() < prob
 
     def _calculate_reward(self, bg, trend, iob):
         # Obiettivo Clinico: Time in Range (70-180), ottimale 110.
@@ -232,13 +252,21 @@ class Gluco_env2(gym.Env):
         obs_trend = trend / 50.0
         obs_iob = iob / 10.0 # Normalizzato su 10U
         obs_cob = cob / 100.0 # Normalizzato su 100g
-        
-        return np.array([obs_gluco, obs_trend, obs_iob, obs_cob], dtype=np.float32)
+        obs_isf = (self.ISF - 40.0) / 20.0
+        obs_cr = (self.CR_factor - 2.3) / 1.0
+
+        obs = np.array([obs_gluco, obs_trend, obs_iob, obs_cob, obs_isf, obs_cr], dtype=np.float32)
+        # Clipping per restare sempre dentro l'observation_space
+        return np.clip(obs, self.observation_space.low, self.observation_space.high)
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
-        self.hour = random.randint(0, 23)
-        self.gluco_level = random.uniform(100, 160)
+        if self.randomize_patient:
+            self.ISF = self.np_random.uniform(*self.ISF_range)
+            self.CR_factor = self.np_random.uniform(*self.CR_range)
+        self.steps = 0
+        self.hour = int(self.np_random.integers(0, 24))
+        self.gluco_level = self.np_random.uniform(100, 160)
         self.prev_gluco = self.gluco_level
         self.active_boluses = []
         self.active_meals = []

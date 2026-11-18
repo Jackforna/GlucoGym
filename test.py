@@ -1,14 +1,16 @@
 import numpy as np
-from envG import Gluco_env2
+from envG import Gluco_env
 from stable_baselines3 import PPO
 import matplotlib.pyplot as plt
 
 # Carica il modello salvato
 model = PPO.load("ppo_model")
 
-# Crea nuovo environment per test
-env_test = Gluco_env2()
-obs, _ = env_test.reset()
+# Crea nuovo environment per test (30 giorni, paziente casuale ma riproducibile grazie al seed)
+env_test = Gluco_env(episode_days=30)
+obs, _ = env_test.reset(seed=42)
+print(f"Paziente di test: ISF {env_test.ISF:.1f} mg/dL per U, CR {env_test.CR_factor:.2f} mg/dL per g")
+env_test.randomize_patient = False  # in caso di reset si resta sullo stesso paziente
 
 print("\n--- Test di una giornata (24 step) ---")
 
@@ -21,14 +23,16 @@ ranges = [0, 0, 0, 0, 0]
 for t in range(720):
     action, _ = model.predict(obs, deterministic=True)
     obs, reward, done, trunc, info = env_test.step(action)
+    if done or trunc:
+        obs, _ = env_test.reset()
 
-    gluco = info[0]
+    gluco = info['glucose']
     #minutes = t
     #hour = int(minutes / 60)
     #minutes -= hour * 60
     hour = t
-    carbo = info[2]
-    insulin = info[1]
+    carbo = info['cob']
+    insulin = info['insulin']
 
     if gluco < 55:
         ranges[0] += 1
