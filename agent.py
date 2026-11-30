@@ -1,5 +1,5 @@
 import numpy as np
-from envG import Gluco_env
+from env import Gluco_env
 from stable_baselines3 import PPO
 import matplotlib.pyplot as plt
 from stable_baselines3.common.env_checker import check_env
@@ -12,8 +12,8 @@ def main():
     env = Gluco_env()
     check_env(env, warn=True)
 
-    model = PPO("MlpPolicy", env, verbose=0, seed=0)
-    model.learn(total_timesteps=500000, progress_bar=ProgressBarCallback())
+    model = PPO("MlpPolicy", env, verbose=0, seed=0, gamma=0.995)
+    model.learn(total_timesteps=3000000, progress_bar=ProgressBarCallback())
     model.save("ppo_model")
 
     window_size = 500

@@ -1,62 +1,52 @@
 import numpy as np
-from envG import Gluco_env
-from stable_baselines3 import PPO
+from env import Gluco_env, load_agent
 import matplotlib.pyplot as plt
 
 # Carica il modello salvato
-model = PPO.load("ppo_model")
+model = load_agent("ppo_model")  # funziona con qualsiasi versione di numpy
 
 # Crea nuovo environment per test (30 giorni, paziente casuale ma riproducibile grazie al seed)
-env_test = Gluco_env(episode_days=30)
+env_test = Gluco_env(episode_days=90)
 obs, _ = env_test.reset(seed=42)
 print(f"Paziente di test: ISF {env_test.ISF:.1f} mg/dL per U, CR {env_test.CR_factor:.2f} mg/dL per g")
 env_test.randomize_patient = False  # in caso di reset si resta sullo stesso paziente
 
-print("\n--- Test di una giornata (24 step) ---")
+print("\n--- Test di 30 giorni ---")
 
 glucose_history = []
-hour_history = []
-prec_hour = -1
-i = 0
 ranges = [0, 0, 0, 0, 0]
+decisions = 0
 
-for t in range(720):
+# Le decisioni hanno intervalli variabili: la glicemia si legge dalla traccia a 5 minuti di ogni passo
+while len(glucose_history) < 90 * 24 * 12:
     action, _ = model.predict(obs, deterministic=True)
     obs, reward, done, trunc, info = env_test.step(action)
+    decisions += 1
     if done or trunc:
         obs, _ = env_test.reset()
 
-    gluco = info['glucose']
-    #minutes = t
-    #hour = int(minutes / 60)
-    #minutes -= hour * 60
-    hour = t
-    carbo = info['cob']
-    insulin = info['insulin']
+    for gluco in info['glucose_trace']:
+        if gluco < 55:
+            ranges[0] += 1
+        elif gluco < 70:
+            ranges[1] += 1
+        elif gluco < 180:
+            ranges[2] += 1
+        elif gluco < 220:
+            ranges[3] += 1
+        else:
+            ranges[4] += 1
+        glucose_history.append(gluco)
 
-    if gluco < 55:
-        ranges[0] += 1
-    elif gluco < 70:
-        ranges[1] += 1
-    elif gluco < 180:
-        ranges[2] += 1
-    elif gluco < 220:
-        ranges[3] += 1
-    else:
-        ranges[4] += 1
-
-    glucose_history.append(gluco)
-    hour_history.append(hour)
-
-    #print(f"Step {t:2d} | Hour: {hour:2d}:00 | Glucose: {gluco:6.1f} mg/dL | Carbo: {carbo:6.1f} g | Insulin {insulin:6.1f} | Reward: {reward:.3f} | Action: {action}")
+print(f"Decisioni dell'agente: {decisions} (una ogni {90 * 24 * 60 / decisions:.0f} minuti in media)")
 
 fig1 = plt.figure(figsize=(14,10))
-plt.plot(glucose_history, color='blue', linewidth=1, label="Glucose")
+plt.plot(np.arange(len(glucose_history)) * 5 / 60, glucose_history, color='blue', linewidth=1, label="Glucose")
 plt.ylim(0, 400)  # Limiti asse Y
 plt.axhspan(70, 180, color="green", alpha=0.15) # Zona verde (70–180 mg/dL)
 plt.axhline(70, color="red", linestyle="--", linewidth=1)
 plt.axhline(250, color="red", linestyle="--", linewidth=1) # Linee rosse tratteggiate per ipo/iper
-plt.xlabel("Time (hours)")
+plt.xlabel("Time (hours)")  # un punto ogni 5 minuti
 plt.ylabel("Glucose [mg/dL]")
 plt.title("Glucose Levels Over Time")
 plt.grid(True, alpha=0.3)

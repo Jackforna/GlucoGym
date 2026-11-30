@@ -21,42 +21,68 @@ import matplotlib
 import matplotlib.pyplot as plt
 from scipy.stats import wasserstein_distance
 
-from envG import Gluco_env2
+from env import Gluco_env, load_agent
 from load_libre import load_libre
 
 LAGS = range(1, 25)
 
 
+def rule_policy(obs, env):
+    # Strategia "da manuale", simile a come decide una persona:
+    # bolo all'annuncio del pasto (carboidrati stimati / rapporto, più correzione, meno insulina attiva),
+    # correzione se alta e nessun bolo da almeno 90 minuti, zucchero se bassa
+    pending_carbs = obs[5] * 100
+    fpu_grams = obs[4] * 50
+    iob = env._iob()
+    dose, sugar = 0.0, 0
+    if pending_carbs > 0 and env.minutes_since_bolus > 30:
+        dose = (pending_carbs + 0.3 * fpu_grams) * env.CR_factor / env.ISF + max(0, env.cgm - 120) / env.ISF - iob
+    elif env.cgm > 160 and env.minutes_since_bolus > 90:
+        dose = (env.cgm - 110) / env.ISF - iob
+    if env.cgm < 75:
+        dose, sugar = 0.0, 1
+    return np.array([int(np.clip(round(dose * 2), 0, 20)), sugar])
+
+
 def simulate(policy, days, seeds, isf=None, cr=None, model_path="ppo_model"):
     model = None
     if policy == "ppo":
-        from stable_baselines3 import PPO
-        model = PPO.load(model_path)
+        model = load_agent(model_path)
+
+    def new_episode(env, seed=None):
+        obs, _ = env.reset(seed=seed)
+        if isf is not None:
+            env.ISF, env.CR_factor = isf, cr
+            obs = env.observe()
+        return obs
 
     runs, terminations = [], 0
     for s in range(seeds):
-        env = Gluco_env2(randomize_patient=isf is None, episode_days=days)
-        obs, _ = env.reset(seed=s)
-        if isf is not None:
-            env.ISF, env.CR_factor = isf, cr
-            obs = env._get_obs(0, 0, 0)
-        values, hours = [], []
-        for _ in range(days * 24):
-            if model is not None:
+        env = Gluco_env(randomize_patient=isf is None, episode_days=days)
+        obs = new_episode(env, seed=s)
+        offset = env.start_minute       # minuti assoluti, continuano anche dopo un reset
+        minutes, values = [], []
+        while len(values) < days * 24 * 12:
+            if policy == "ppo":
                 action = model.predict(obs, deterministic=True)[0]
+            elif policy == "rule":
+                action = rule_policy(obs, env)
             else:
                 action = np.array([0, 0])
             obs, _, done, trunc, info = env.step(action)
-            values.append(info["glucose"])
-            hours.append(info["hour"])
+            # Si confronta il sensore simulato con il sensore reale, un valore ogni 5 minuti
+            minutes += [offset + m for m in info["minute_trace"]]
+            values += info["cgm_trace"]
             if done:
                 terminations += 1
             if done or trunc:
-                obs, _ = env.reset()
-                if isf is not None:
-                    env.ISF, env.CR_factor = isf, cr
-                    obs = env._get_obs(0, 0, 0)
-        runs.append(pd.DataFrame({"glucose": values, "hour": hours}))
+                offset = minutes[-1] + 60 + 5
+                obs = new_episode(env)
+                offset -= env.start_minute
+        cgm = pd.Series(values, index=pd.Timestamp("2026-01-01") + pd.to_timedelta(minutes, unit="min"))
+        # Stessa elaborazione dei dati reali: media oraria
+        hourly = cgm.resample("1h").mean().dropna()
+        runs.append(pd.DataFrame({"glucose": hourly.values, "hour": hourly.index.hour}))
     return runs, terminations
 
 
@@ -82,8 +108,8 @@ def summarize(values, changes, acf):
 def main():
     parser = argparse.ArgumentParser(description="Confronto tra glicemia reale e simulata")
     parser.add_argument("csv", help="file CSV esportato da LibreView")
-    parser.add_argument("--policy", choices=["ppo", "none"], default="ppo",
-                        help="chi controlla la glicemia nel simulatore: l'agente PPO o nessuno")
+    parser.add_argument("--policy", choices=["ppo", "rule", "none"], default="ppo",
+                        help="chi controlla la glicemia nel simulatore: l'agente PPO, una regola da manuale o nessuno")
     parser.add_argument("--model", default="ppo_model", help="modello PPO da usare")
     parser.add_argument("--isf", type=float, help="tuo fattore di correzione in mg/dL per U (dal diabetologo)")
     parser.add_argument("--cr", type=float, help="aumento in mg/dL per grammo di carboidrati")
