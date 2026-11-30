@@ -2,22 +2,22 @@ import numpy as np
 from env import Gluco_env, load_agent
 import matplotlib.pyplot as plt
 
-# Carica il modello salvato
-model = load_agent("ppo_model")  # funziona con qualsiasi versione di numpy
+# Load the saved model
+model = load_agent("ppo_model")  # works with any numpy version
 
-# Crea nuovo environment per test (30 giorni, paziente casuale ma riproducibile grazie al seed)
+# Create a new environment for testing (90 days, random patient but reproducible thanks to the seed)
 env_test = Gluco_env(episode_days=90)
 obs, _ = env_test.reset(seed=42)
-print(f"Paziente di test: ISF {env_test.ISF:.1f} mg/dL per U, CR {env_test.CR_factor:.2f} mg/dL per g")
-env_test.randomize_patient = False  # in caso di reset si resta sullo stesso paziente
+print(f"Test patient: ISF {env_test.ISF:.1f} mg/dL per U, CR {env_test.CR_factor:.2f} mg/dL per g")
+env_test.randomize_patient = False  # on reset, keep the same patient
 
-print("\n--- Test di 30 giorni ---")
+print("\n--- 90-day test ---")
 
 glucose_history = []
 ranges = [0, 0, 0, 0, 0]
 decisions = 0
 
-# Le decisioni hanno intervalli variabili: la glicemia si legge dalla traccia a 5 minuti di ogni passo
+# Decisions have variable intervals: glucose is read from the 5-minute trace of each step
 while len(glucose_history) < 90 * 24 * 12:
     action, _ = model.predict(obs, deterministic=True)
     obs, reward, done, trunc, info = env_test.step(action)
@@ -38,15 +38,15 @@ while len(glucose_history) < 90 * 24 * 12:
             ranges[4] += 1
         glucose_history.append(gluco)
 
-print(f"Decisioni dell'agente: {decisions} (una ogni {90 * 24 * 60 / decisions:.0f} minuti in media)")
+print(f"Agent decisions: {decisions} (one every {90 * 24 * 60 / decisions:.0f} minutes on average)")
 
 fig1 = plt.figure(figsize=(14,10))
 plt.plot(np.arange(len(glucose_history)) * 5 / 60, glucose_history, color='blue', linewidth=1, label="Glucose")
-plt.ylim(0, 400)  # Limiti asse Y
-plt.axhspan(70, 180, color="green", alpha=0.15) # Zona verde (70–180 mg/dL)
+plt.ylim(0, 400)  # Y-axis limits
+plt.axhspan(70, 180, color="green", alpha=0.15) # Green zone (70–180 mg/dL)
 plt.axhline(70, color="red", linestyle="--", linewidth=1)
-plt.axhline(250, color="red", linestyle="--", linewidth=1) # Linee rosse tratteggiate per ipo/iper
-plt.xlabel("Time (hours)")  # un punto ogni 5 minuti
+plt.axhline(250, color="red", linestyle="--", linewidth=1) # Red dashed lines for hypo/hyper
+plt.xlabel("Time (hours)")  # one point every 5 minutes
 plt.ylabel("Glucose [mg/dL]")
 plt.title("Glucose Levels Over Time")
 plt.grid(True, alpha=0.3)
@@ -60,25 +60,25 @@ labels = [
         'Very High\n(>220)'
     ]
     
-    # Calcolo delle percentuali
+    # Compute the percentages
 total_steps = sum(ranges)
 percentages = [(val / total_steps) * 100 for val in ranges]
     
-    # Colori standard per la gestione del diabete
+    # Standard colours for diabetes management
 colors = ['#8b0000', '#ff4500', '#2ecc71', '#f39c12', '#e74c3c']
 
 fig2 = plt.figure(figsize=(10, 6))
 bars = plt.bar(labels, percentages, color=colors, edgecolor='black', alpha=0.8)
 
-    # Aggiunta delle percentuali scritte sopra le barre
+    # Write the percentages above the bars
 for bar in bars:
     height = bar.get_height()
     plt.text(bar.get_x() + bar.get_width()/2., height + 1,
             f'{height:.1f}%', ha='center', va='bottom', fontweight='bold')
 
-plt.title('Time in Range (TIR) - Analisi Mensile', fontsize=14)
-plt.ylabel('Percentuale del tempo (%)')
-plt.ylim(0, max(percentages) + 15) # Spazio extra per le etichette
+plt.title('Time in Range (TIR) - 90-day analysis', fontsize=14)
+plt.ylabel('Percentage of time (%)')
+plt.ylim(0, max(percentages) + 15) # Extra space for the labels
 plt.grid(axis='y', linestyle='--', alpha=0.7)
     
 plt.tight_layout()
@@ -86,4 +86,4 @@ plt.tight_layout()
 
 plt.show()
 
-print("\nTest completato.")
+print("\nTest completed.")
