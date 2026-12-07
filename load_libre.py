@@ -1,19 +1,18 @@
 """
-Lettura e analisi dell'export CSV di LibreView (FreeStyle Libre 3).
+Loading and analysis of the LibreView CSV export (FreeStyle Libre 3).
 
-Uso:
-    python load_libre.py data/mio_export.csv
-    python load_libre.py data/mio_export.csv --out results/libre --show
+Usage:
+    python load_libre.py data/my_export.csv
+    python load_libre.py data/my_export.csv --out results/libre --show
 
-Produce:
-    - statistiche cliniche (Time in Range, media, variabilità, GMI)
-    - grafici: andamento completo, profilo medio nelle 24 ore (AGP),
-      risposta glicemica dopo i pasti, Time in Range
-    - analisi delle notti: deriva di base e fenomeno alba, con i valori suggeriti per envG.py
-    - CSV puliti: glicemia ogni 5 minuti, glicemia oraria (come lo step del simulatore),
-      eventi (insulina e carboidrati)
+Produces:
+    - clinical statistics (Time in Range, mean, variability, GMI)
+    - plots: full trace, average 24-hour profile (AGP),
+      glucose response after meals, Time in Range
+    - night analysis: baseline drift and dawn phenomenon, with suggested values for env.py
+    - clean CSVs: glucose every 5 minutes, hourly glucose, events (insulin and carbohydrates)
 
-I dati restano in locale: la cartella data/ e quella dei risultati sono escluse da git.
+Data stays local: the data/ folder and the results folder are excluded from git.
 """
 
 import argparse
@@ -26,7 +25,7 @@ import matplotlib.pyplot as plt
 
 MMOL_TO_MGDL = 18.016
 
-# Posizione delle colonne nell'export LibreView (uguale in tutte le lingue)
+# Column positions in the LibreView export (the same in every language)
 COL_TIMESTAMP = 2
 COL_RECORD_TYPE = 3
 COL_HISTORIC = 4
@@ -45,8 +44,8 @@ DATE_FORMATS = [
 
 
 def read_raw(path):
-    # La prima riga di LibreView è di metadati (nome, data di generazione): l'header vero
-    # è la prima riga con molti campi
+    # The first LibreView row holds metadata (name, export date): the real header
+    # is the first row with many fields
     with open(path, encoding="utf-8-sig") as f:
         lines = f.read().splitlines()
 
@@ -59,7 +58,7 @@ def read_raw(path):
         if header_idx is not None:
             break
     if header_idx is None:
-        raise ValueError("Non trovo l'intestazione delle colonne: è davvero un export di LibreView?")
+        raise ValueError("Column header not found: is this really a LibreView export?")
 
     df = pd.read_csv(path, sep=sep, skiprows=header_idx, dtype=str,
                      encoding="utf-8-sig", keep_default_na=False)
@@ -67,7 +66,7 @@ def read_raw(path):
 
 
 def to_number(series):
-    # Gestisce anche la virgola decimale (es. "5,6" mmol/L)
+    # Also handles the decimal comma (e.g. "5,6" mmol/L)
     return pd.to_numeric(series.str.strip().str.replace(",", ".", regex=False), errors="coerce")
 
 
@@ -82,19 +81,19 @@ def parse_timestamps(series, dayfirst=None):
 
     for fmt in candidates:
         ok = pd.to_datetime(s, format=fmt, errors="coerce").notna().mean()
-        # A parità di risultato si preferisce il formato europeo (giorno prima del mese)
+        # On a tie the European format (day before month) is preferred
         if ok > best_ok:
             best_fmt, best_ok = fmt, ok
 
     if best_ok < 0.9:
-        raise ValueError(f"Formato data non riconosciuto (esempio: '{s.iloc[0]}')")
+        raise ValueError(f"Date format not recognized (example: '{s.iloc[0]}')")
 
-    # Se tutti i giorni sono <= 12 giorno e mese sono ambigui
+    # If all days are <= 12, day and month are ambiguous
     if dayfirst is None and best_fmt.startswith("%d"):
         swapped = best_fmt.replace("%d", "#").replace("%m", "%d").replace("#", "%m")
         if pd.to_datetime(s, format=swapped, errors="coerce").notna().mean() >= best_ok:
-            print("ATTENZIONE: date ambigue (giorno e mese entrambi <= 12). "
-                  "Assumo giorno/mese; usa --monthfirst se è il contrario.")
+            print("WARNING: ambiguous dates (day and month both <= 12). "
+                  "Assuming day/month; use --monthfirst if it is the other way round.")
 
     return pd.to_datetime(s, format=best_fmt, errors="coerce")
 
@@ -102,8 +101,8 @@ def parse_timestamps(series, dayfirst=None):
 def load_libre(path, dayfirst=None):
     raw = read_raw(path)
     cols = raw.columns
-    print(f"Colonne usate: timestamp='{cols[COL_TIMESTAMP]}', tipo='{cols[COL_RECORD_TYPE]}', "
-          f"glicemia='{cols[COL_HISTORIC]}'")
+    print(f"Columns used: timestamp='{cols[COL_TIMESTAMP]}', type='{cols[COL_RECORD_TYPE]}', "
+          f"glucose='{cols[COL_HISTORIC]}'")
 
     df = pd.DataFrame({
         "timestamp": parse_timestamps(raw.iloc[:, COL_TIMESTAMP], dayfirst),
@@ -115,13 +114,13 @@ def load_libre(path, dayfirst=None):
         "long_insulin": to_number(raw.iloc[:, COL_LONG_INSULIN]),
     }).dropna(subset=["timestamp"])
 
-    # Conversione da mmol/L se necessario
+    # Convert from mmol/L if needed
     unit_mmol = "mmol" in cols[COL_HISTORIC].lower() or df["historic"].median() < 30
     if unit_mmol:
         df[["historic", "scan"]] *= MMOL_TO_MGDL
-        print("Unità rilevata: mmol/L (convertita in mg/dL)")
+        print("Unit detected: mmol/L (converted to mg/dL)")
 
-    # Glicemia storica (Record Type 0), un valore ogni 5 minuti sul Libre 3
+    # Historic glucose (Record Type 0), one value every 5 minutes on the Libre 3
     glucose = (df[df["record_type"] == 0][["timestamp", "historic"]]
                .rename(columns={"historic": "glucose"})
                .dropna()
@@ -129,7 +128,7 @@ def load_libre(path, dayfirst=None):
                .sort_values("timestamp")
                .set_index("timestamp")["glucose"])
 
-    # Eventi registrati nell'app (insulina e carboidrati)
+    # Events logged in the app (insulin and carbohydrates)
     events = (df[["timestamp", "rapid_insulin", "long_insulin", "carbs"]]
               .dropna(how="all", subset=["rapid_insulin", "long_insulin", "carbs"])
               .sort_values("timestamp")
@@ -146,33 +145,33 @@ def compute_stats(glucose):
     mean = g.mean()
 
     return {
-        "periodo": f"{glucose.index[0]:%d/%m/%Y} - {glucose.index[-1]:%d/%m/%Y} ({days:.1f} giorni)",
-        "letture": len(g),
-        "intervallo": f"{interval.total_seconds() / 60:.0f} min",
-        "copertura sensore": f"{100 * len(g) / expected:.1f}%",
-        "media": f"{mean:.1f} mg/dL",
-        "deviazione standard": f"{g.std():.1f} mg/dL",
-        "CV": f"{100 * g.std() / mean:.1f}% (obiettivo <= 36%)",
+        "period": f"{glucose.index[0]:%d/%m/%Y} - {glucose.index[-1]:%d/%m/%Y} ({days:.1f} days)",
+        "readings": len(g),
+        "interval": f"{interval.total_seconds() / 60:.0f} min",
+        "sensor coverage": f"{100 * len(g) / expected:.1f}%",
+        "mean": f"{mean:.1f} mg/dL",
+        "standard deviation": f"{g.std():.1f} mg/dL",
+        "CV": f"{100 * g.std() / mean:.1f}% (target <= 36%)",
         "GMI": f"{3.31 + 0.02392 * mean:.1f}%",
-        "< 54 (molto bassa)": f"{100 * (g < 54).mean():.1f}% (obiettivo < 1%)",
-        "54-69 (bassa)": f"{100 * ((g >= 54) & (g < 70)).mean():.1f}%",
-        "70-180 (in range)": f"{100 * ((g >= 70) & (g <= 180)).mean():.1f}% (obiettivo > 70%)",
-        "181-250 (alta)": f"{100 * ((g > 180) & (g <= 250)).mean():.1f}%",
-        "> 250 (molto alta)": f"{100 * (g > 250).mean():.1f}% (obiettivo < 5%)",
+        "< 54 (very low)": f"{100 * (g < 54).mean():.1f}% (target < 1%)",
+        "54-69 (low)": f"{100 * ((g >= 54) & (g < 70)).mean():.1f}%",
+        "70-180 (in range)": f"{100 * ((g >= 70) & (g <= 180)).mean():.1f}% (target > 70%)",
+        "181-250 (high)": f"{100 * ((g > 180) & (g <= 250)).mean():.1f}%",
+        "> 250 (very high)": f"{100 * (g > 250).mean():.1f}% (target < 5%)",
     }
 
 
 def meal_responses(glucose, events, hours=5, min_carbs=10):
-    # Per ogni pasto registrato: curva della glicemia nelle ore successive, relativa al valore di partenza
+    # For each logged meal: glucose curve over the following hours, relative to the starting value
     meals = events[events["carbs"] >= min_carbs]
     grid = pd.timedelta_range(0, pd.Timedelta(hours=hours), freq="15min")
     readings_per_hour = pd.Timedelta(hours=1) / glucose.index.to_series().diff().median()
     curves = []
     for _, m in meals.iterrows():
         window = glucose[m["timestamp"] - pd.Timedelta(minutes=15): m["timestamp"] + pd.Timedelta(hours=hours)]
-        if len(window) < 0.7 * hours * readings_per_hour:   # finestra con troppi buchi
+        if len(window) < 0.7 * hours * readings_per_hour:   # window with too many gaps
             continue
-        # Insulina rapida registrata entro 30 minuti dal pasto (spesso è in una riga separata)
+        # Rapid-acting insulin logged within 30 minutes of the meal (often on a separate row)
         near = events[(events["timestamp"] - m["timestamp"]).abs() <= pd.Timedelta(minutes=30)]
         insulin = near["rapid_insulin"].sum(min_count=1)
         start = window[:m["timestamp"]]
@@ -194,8 +193,8 @@ def meal_responses(glucose, events, hours=5, min_carbs=10):
 
 
 def analyze_nights(glucose, events, out_dir, early=(0, 3), dawn=(3, 7)):
-    # Di notte, senza pasti né boli, la glicemia dipende solo da basale, fegato e ormoni:
-    # è il momento migliore per stimare la deriva di base e il fenomeno alba del simulatore
+    # At night, with no meals or boluses, glucose depends only on basal insulin, liver and hormones:
+    # the best time to estimate the simulator's baseline drift and dawn phenomenon
     interval = glucose.index.to_series().diff().median()
     expected = pd.Timedelta(hours=dawn[1] - early[0]) / interval
     nights = []
@@ -205,57 +204,56 @@ def analyze_nights(glucose, events, out_dir, early=(0, 3), dawn=(3, 7)):
         g = glucose[start:end]
         reason = None
         if len(g) < 0.8 * expected:
-            reason = "dati mancanti"
+            reason = "missing data"
         elif ((events["timestamp"] >= start - pd.Timedelta(hours=3)) & (events["timestamp"] <= end)
               & ((events["carbs"] > 0) | (events["rapid_insulin"] > 0))).any():
-            reason = "pasto o bolo registrato"
+            reason = "logged meal or bolus"
         elif g.min() < 70:
-            reason = "ipoglicemia (o sensore schiacciato)"
+            reason = "hypoglycemia (or compressed sensor)"
         elif (g.rolling("30min").max() - g.rolling("30min").min()).max() > 40:
-            reason = "salita/discesa rapida (pasto o correzione non registrati?)"
+            reason = "fast rise/fall (unlogged meal or correction?)"
 
-        row = {"notte": day.date(), "esclusa": reason}
+        row = {"night": day.date(), "excluded": reason}
         if reason is None:
             hours = (g.index - day).total_seconds() / 3600
             e = (hours >= early[0]) & (hours < early[1])
             d = (hours >= dawn[0]) & (hours <= dawn[1])
-            row["glicemia_00"] = g.iloc[0]
-            row["pendenza_notte"] = np.polyfit(hours[e], g.values[e], 1)[0]   # mg/dL/h
-            row["pendenza_alba"] = np.polyfit(hours[d], g.values[d], 1)[0]
-            row["effetto_alba"] = row["pendenza_alba"] - row["pendenza_notte"]
+            row["glucose_00"] = g.iloc[0]
+            row["night_slope"] = np.polyfit(hours[e], g.values[e], 1)[0]   # mg/dL/h
+            row["dawn_slope"] = np.polyfit(hours[d], g.values[d], 1)[0]
+            row["dawn_effect"] = row["dawn_slope"] - row["night_slope"]
             row["curve"] = g
         nights.append(row)
 
     nights = pd.DataFrame(nights)
-    valid = nights[nights["esclusa"].isna()]
+    valid = nights[nights["excluded"].isna()]
 
-    print(f"\n--- Notti ({early[0]:02d}:00-{dawn[1]:02d}:00): {len(valid)} valide su {len(nights)} ---")
-    if not nights["esclusa"].dropna().empty:
-        for reason, n in nights["esclusa"].value_counts().items():
-            print(f"  escluse per {reason}: {n}")
+    print(f"\n--- Nights ({early[0]:02d}:00-{dawn[1]:02d}:00): {len(valid)} valid out of {len(nights)} ---")
+    if not nights["excluded"].dropna().empty:
+        for reason, n in nights["excluded"].value_counts().items():
+            print(f"  excluded for {reason}: {n}")
     if len(valid) < 3:
-        print("Troppo poche notti valide per una stima affidabile.")
-        nights.drop(columns="curve", errors="ignore").to_csv(os.path.join(out_dir, "notti.csv"), index=False)
+        print("Too few valid nights for a reliable estimate.")
+        nights.drop(columns="curve", errors="ignore").to_csv(os.path.join(out_dir, "nights.csv"), index=False)
         return nights
 
-    # Variazioni orarie nella parte stabile della notte: stimano il rumore della deriva basale
+    # Hourly changes in the stable part of the night: they estimate the noise of the basal drift
     hourly_changes = np.concatenate([
         c[(c.index - c.index[0].normalize()) < pd.Timedelta(hours=early[1])].resample("1h").mean().diff().dropna().values
         for c in valid["curve"]])
-    drift_mean = valid["pendenza_notte"].median()
+    drift_mean = valid["night_slope"].median()
     drift_sd = hourly_changes.std()
-    dawn_effect = valid["effetto_alba"].median()
+    dawn_effect = valid["dawn_effect"].median()
 
-    print(f"Deriva notturna (mediana): {drift_mean:+.1f} mg/dL/h, "
-          f"variabilità ora per ora: {drift_sd:.1f} mg/dL/h")
-    print(f"Effetto alba (mediana): {dawn_effect:+.1f} mg/dL/h tra le {dawn[0]} e le {dawn[1]}, "
-          f"IQR {valid['effetto_alba'].quantile(0.25):+.1f} / {valid['effetto_alba'].quantile(0.75):+.1f}")
-    print("Valori suggeriti per envG.py:")
-    print(f"  basal_drift = np_random.normal({drift_mean:.1f}, {drift_sd:.1f})   "
-          f"# oggi: uniform(-10, 10), cioè media 0 e dev. std 5.8")
-    print(f"  tra le {dawn[0]} e le {dawn[1]}: gluco_level += {dawn_effect:.1f}   # fenomeno alba, oggi assente")
-    print("Attenzione: queste stime includono l'effetto della tua insulina basale. "
-          "Se cambi dose, cambiano anche loro.")
+    print(f"Night drift (median): {drift_mean:+.1f} mg/dL/h, "
+          f"hour-to-hour variability: {drift_sd:.1f} mg/dL/h")
+    print(f"Dawn effect (median): {dawn_effect:+.1f} mg/dL/h between {dawn[0]} and {dawn[1]} am, "
+          f"IQR {valid['dawn_effect'].quantile(0.25):+.1f} / {valid['dawn_effect'].quantile(0.75):+.1f}")
+    print("Suggested values for env.py:")
+    print(f"  self.drift_day_sd = {drift_sd:.1f}   # night drift: median {drift_mean:+.1f} mg/dL/h")
+    print(f"  self.dawn_mean = {dawn_effect:.1f}   # dawn phenomenon between {dawn[0]} and {dawn[1]} am")
+    print("Note: these estimates include the effect of your basal insulin. "
+          "If the dose changes, they change too.")
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 5), gridspec_kw={"width_ratios": [2, 1]})
     ax = axes[0]
@@ -265,66 +263,66 @@ def analyze_nights(glucose, events, out_dir, early=(0, 3), dawn=(3, 7)):
     grid = np.arange(early[0], dawn[1] + 0.01, 0.25)
     aligned = [np.interp(grid, (c.index - c.index[0].normalize()).total_seconds() / 3600, c.values - c.iloc[0])
                for c in valid["curve"]]
-    ax.plot(grid, np.median(aligned, axis=0), color="purple", linewidth=2.5, label=f"Mediana su {len(valid)} notti")
-    ax.axvspan(dawn[0], dawn[1], color="orange", alpha=0.1, label="Finestra alba")
+    ax.plot(grid, np.median(aligned, axis=0), color="purple", linewidth=2.5, label=f"Median over {len(valid)} nights")
+    ax.axvspan(dawn[0], dawn[1], color="orange", alpha=0.1, label="Dawn window")
     ax.axhline(0, color="black", linewidth=0.8)
-    ax.set_xlabel("Ora")
-    ax.set_ylabel("Variazione rispetto a mezzanotte [mg/dL]")
-    ax.set_title("Glicemia notturna")
+    ax.set_xlabel("Hour")
+    ax.set_ylabel("Change from midnight [mg/dL]")
+    ax.set_title("Night glucose")
     ax.grid(True, alpha=0.3)
     ax.legend()
 
     ax = axes[1]
-    ax.hist(valid["effetto_alba"], bins=12, color="orange", edgecolor="black", alpha=0.8)
+    ax.hist(valid["dawn_effect"], bins=12, color="orange", edgecolor="black", alpha=0.8)
     ax.axvline(0, color="black", linewidth=0.8)
-    ax.set_xlabel("Effetto alba [mg/dL/h]")
-    ax.set_ylabel("Numero di notti")
-    ax.set_title("Distribuzione dell'effetto alba")
+    ax.set_xlabel("Dawn effect [mg/dL/h]")
+    ax.set_ylabel("Number of nights")
+    ax.set_title("Distribution of the dawn effect")
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
-    fig.savefig(os.path.join(out_dir, "notti.png"), dpi=120)
+    fig.savefig(os.path.join(out_dir, "nights.png"), dpi=120)
 
-    nights.drop(columns="curve").to_csv(os.path.join(out_dir, "notti.csv"), index=False)
+    nights.drop(columns="curve").to_csv(os.path.join(out_dir, "nights.csv"), index=False)
     return nights
 
 
 def plot_all(glucose, events, out_dir, show):
-    # 1. Andamento completo
+    # 1. Full trace
     fig, ax = plt.subplots(figsize=(14, 5))
     ax.plot(glucose.index, glucose.values, color="blue", linewidth=0.8)
     ax.axhspan(70, 180, color="green", alpha=0.15)
     ax.axhline(70, color="red", linestyle="--", linewidth=1)
     ax.axhline(250, color="red", linestyle="--", linewidth=1)
     meals = events[events["carbs"] > 0]
-    ax.scatter(meals["timestamp"], [20] * len(meals), marker="^", color="orange", label="Pasto registrato")
+    ax.scatter(meals["timestamp"], [20] * len(meals), marker="^", color="orange", label="Logged meal")
     ax.set_ylim(0, 400)
-    ax.set_ylabel("Glicemia [mg/dL]")
-    ax.set_title("Glicemia Libre 3")
+    ax.set_ylabel("Glucose [mg/dL]")
+    ax.set_title("Libre 3 glucose")
     ax.grid(True, alpha=0.3)
     ax.legend()
     fig.tight_layout()
-    fig.savefig(os.path.join(out_dir, "glicemia_completa.png"), dpi=120)
+    fig.savefig(os.path.join(out_dir, "glucose_full.png"), dpi=120)
 
-    # 2. Profilo medio nelle 24 ore (AGP)
+    # 2. Average 24-hour profile (AGP)
     tod = glucose.groupby(glucose.index.hour + (glucose.index.minute // 15) / 4)
     q = tod.quantile([0.05, 0.25, 0.5, 0.75, 0.95]).unstack()
     fig, ax = plt.subplots(figsize=(12, 5))
     ax.fill_between(q.index, q[0.05], q[0.95], color="blue", alpha=0.12, label="5-95%")
     ax.fill_between(q.index, q[0.25], q[0.75], color="blue", alpha=0.3, label="25-75%")
-    ax.plot(q.index, q[0.5], color="blue", linewidth=2, label="Mediana")
+    ax.plot(q.index, q[0.5], color="blue", linewidth=2, label="Median")
     ax.axhspan(70, 180, color="green", alpha=0.1)
     ax.set_xlim(0, 24)
     ax.set_xticks(range(0, 25, 3))
     ax.set_ylim(0, 400)
-    ax.set_xlabel("Ora del giorno")
-    ax.set_ylabel("Glicemia [mg/dL]")
-    ax.set_title("Profilo glicemico medio nelle 24 ore (AGP)")
+    ax.set_xlabel("Hour of day")
+    ax.set_ylabel("Glucose [mg/dL]")
+    ax.set_title("Average 24-hour glucose profile (AGP)")
     ax.grid(True, alpha=0.3)
     ax.legend()
     fig.tight_layout()
-    fig.savefig(os.path.join(out_dir, "profilo_24h.png"), dpi=120)
+    fig.savefig(os.path.join(out_dir, "profile_24h.png"), dpi=120)
 
-    # 3. Risposta dopo i pasti
+    # 3. Response after meals
     grid, curves = meal_responses(glucose, events)
     if curves:
         hours = grid.total_seconds() / 3600
@@ -332,15 +330,15 @@ def plot_all(glucose, events, out_dir, show):
         for c in curves:
             ax.plot(hours, c["curve"], color="gray", alpha=0.25, linewidth=0.8)
         ax.plot(hours, np.nanmean([c["curve"] for c in curves], axis=0), color="orange", linewidth=2.5,
-                label=f"Media su {len(curves)} pasti")
+                label=f"Mean over {len(curves)} meals")
         ax.axhline(0, color="black", linewidth=0.8)
-        ax.set_xlabel("Ore dopo il pasto")
-        ax.set_ylabel("Variazione glicemia [mg/dL]")
-        ax.set_title("Risposta glicemica dopo i pasti")
+        ax.set_xlabel("Hours after the meal")
+        ax.set_ylabel("Glucose change [mg/dL]")
+        ax.set_title("Glucose response after meals")
         ax.grid(True, alpha=0.3)
         ax.legend()
         fig.tight_layout()
-        fig.savefig(os.path.join(out_dir, "risposta_pasti.png"), dpi=120)
+        fig.savefig(os.path.join(out_dir, "meal_response.png"), dpi=120)
 
     # 4. Time in Range
     g = glucose.values
@@ -354,8 +352,8 @@ def plot_all(glucose, events, out_dir, show):
         ax.text(bar.get_x() + bar.get_width() / 2., bar.get_height() + 1,
                 f'{bar.get_height():.1f}%', ha='center', va='bottom', fontweight='bold')
     ax.set_ylim(0, max(perc) + 15)
-    ax.set_ylabel('Percentuale del tempo (%)')
-    ax.set_title('Time in Range - dati reali')
+    ax.set_ylabel('Percentage of time (%)')
+    ax.set_title('Time in Range - real data')
     ax.grid(axis='y', linestyle='--', alpha=0.7)
     fig.tight_layout()
     fig.savefig(os.path.join(out_dir, "time_in_range.png"), dpi=120)
@@ -367,13 +365,13 @@ def plot_all(glucose, events, out_dir, show):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Analisi dell'export CSV di LibreView")
-    parser.add_argument("csv", help="file CSV esportato da LibreView")
-    parser.add_argument("--out", default="results/libre", help="cartella per grafici e CSV puliti")
-    parser.add_argument("--show", action="store_true", help="mostra i grafici oltre a salvarli")
+    parser = argparse.ArgumentParser(description="Analysis of the LibreView CSV export")
+    parser.add_argument("csv", help="CSV file exported from LibreView")
+    parser.add_argument("--out", default="results/libre", help="output folder for plots and clean CSVs")
+    parser.add_argument("--show", action="store_true", help="show the plots as well as saving them")
     order = parser.add_mutually_exclusive_group()
-    order.add_argument("--dayfirst", action="store_true", help="forza il formato giorno/mese")
-    order.add_argument("--monthfirst", action="store_true", help="forza il formato mese/giorno")
+    order.add_argument("--dayfirst", action="store_true", help="force the day/month format")
+    order.add_argument("--monthfirst", action="store_true", help="force the month/day format")
     args = parser.parse_args()
 
     if not args.show:
@@ -383,29 +381,29 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     glucose, events = load_libre(args.csv, dayfirst)
     if glucose.empty:
-        raise SystemExit("Nessuna lettura storica trovata nel file.")
+        raise SystemExit("No historic readings found in the file.")
 
-    print("\n--- Statistiche ---")
+    print("\n--- Statistics ---")
     for k, v in compute_stats(glucose).items():
         print(f"{k:>22}: {v}")
 
     analyze_nights(glucose, events, args.out)
     curves = plot_all(glucose, events, args.out, args.show)
 
-    print(f"\n--- Pasti registrati: {int((events['carbs'] > 0).sum())}, analizzabili: {len(curves)} ---")
+    print(f"\n--- Logged meals: {int((events['carbs'] > 0).sum())}, usable: {len(curves)} ---")
     if curves:
         meals = pd.DataFrame([{k: v for k, v in c.items() if k != "curve"} for c in curves])
-        print(f"Aumento medio al picco: {meals['peak_rise'].mean():.0f} mg/dL, "
-              f"dopo {meals['time_to_peak_h'].mean():.1f} ore in media")
-        meals.to_csv(os.path.join(args.out, "pasti.csv"), index=False)
+        print(f"Mean rise at peak: {meals['peak_rise'].mean():.0f} mg/dL, "
+              f"after {meals['time_to_peak_h'].mean():.1f} hours on average")
+        meals.to_csv(os.path.join(args.out, "meals.csv"), index=False)
     else:
-        print("Registra carboidrati e insulina nell'app Libre per analizzare la risposta ai pasti.")
+        print("Log carbohydrates and insulin in the Libre app to analyze the meal response.")
 
-    # CSV puliti: ogni 5 minuti e orario (lo step del simulatore)
-    glucose.to_frame().to_csv(os.path.join(args.out, "glicemia_5min.csv"))
-    glucose.resample("1h").mean().to_frame().to_csv(os.path.join(args.out, "glicemia_oraria.csv"))
-    events.to_csv(os.path.join(args.out, "eventi.csv"), index=False)
-    print(f"\nGrafici e CSV salvati in: {args.out}")
+    # Clean CSVs: every 5 minutes and hourly
+    glucose.to_frame().to_csv(os.path.join(args.out, "glucose_5min.csv"))
+    glucose.resample("1h").mean().to_frame().to_csv(os.path.join(args.out, "glucose_hourly.csv"))
+    events.to_csv(os.path.join(args.out, "events.csv"), index=False)
+    print(f"\nPlots and CSVs saved in: {args.out}")
 
 
 if __name__ == "__main__":
