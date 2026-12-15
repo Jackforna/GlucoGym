@@ -17,6 +17,7 @@ results/
 !load_libre.py
 *[Gg]armin*.json
 *.fit
+!ios/GlucoGym/*.swift
 
 # Credentials (passwords, LibreLinkUp and Garmin tokens)
 .env

@@ -1,187 +1,225 @@
 import Foundation
-import CryptoKit
-import Security
+import Observation
 
-// MARK: - Glucose data
-
-struct GlucoseReading: Identifiable, Hashable {
-    let date: Date
-    let mgdl: Double
-    var id: Date { date }
+/// One row of the event log: same fields as data/events.csv in the project
+struct LogEvent: Identifiable, Codable, Hashable {
+    var id = UUID()
+    var timestamp: Date
+    var type: String                // meal | bolus | sugar | basal | activity | note
+    var mealId = ""                 // links boluses to their meal, e.g. "2026-12-07_lunch"
+    var name = ""
+    var carbs: Double?
+    var sugars: Double?
+    var protein: Double?
+    var fat: Double?
+    var fiber: Double?
+    var insulin: Double?
+    var insulinType = ""
+    var glucose: Double?
+    var source = "manual"
+    var notes = ""
 }
 
-struct CurrentGlucose: Hashable {
-    let reading: GlucoseReading
-    /// Trend arrow as returned by LibreLinkUp: 1 falling fast, 2 falling, 3 stable, 4 rising, 5 rising fast
-    let trend: Int
-
-    var trendText: String {
-        ["", "falling fast", "falling", "stable", "rising", "rising fast"][min(max(trend, 0), 5)]
-    }
-
-    var arrowSymbol: String {
-        ["arrow.right", "arrow.down", "arrow.down.right", "arrow.right", "arrow.up.right", "arrow.up"][min(max(trend, 0), 5)]
-    }
+enum MealNames {
+    static let all = ["breakfast", "lunch", "dinner", "snack"]
 }
 
-enum LibreError: LocalizedError {
-    case loginFailed, termsToAccept, noConnection, http(Int), badResponse
-
-    var errorDescription: String? {
-        switch self {
-        case .loginFailed: return "Login failed: check email and password in Settings."
-        case .termsToAccept: return "LibreLinkUp asks to accept new terms: open the LibreLinkUp app, accept them, then retry."
-        case .noConnection: return "No connections: share your Libre data with this LibreLinkUp account first."
-        case .http(let code): return "LibreLinkUp answered with error \(code)."
-        case .badResponse: return "Unexpected answer from LibreLinkUp."
-        }
-    }
-}
-
-// MARK: - LibreLinkUp client
-
-/// LibreLinkUp has no official public API: this uses the same unofficial endpoints as the LibreLinkUp app
-/// and open-source projects such as Nightscout. Abbott can change them at any time.
+/// The meal and insulin log, saved on the phone and exportable as CSV for dataset.py
 @MainActor
-final class LibreLinkUpClient {
-    private var base: URL
-    private var token: String?
-    private var tokenExpires = Date.distantPast
-    private var accountId = ""
-    private var patientId: String?
-    private(set) var region: String?
-    var version = "4.16.0"
+@Observable
+final class EventLog {
+    private(set) var events: [LogEvent] = []
+    @ObservationIgnored private let fileURL = URL.documentsDirectory.appending(path: "events.json")
 
-    init(region: String?) {
-        let region = (region?.isEmpty ?? true) ? nil : region
-        self.region = region
-        base = URL(string: region.map { "https://api-\($0).libreview.io" } ?? "https://api.libreview.io")!
+    init() {
+        load()
     }
 
-    private func request(_ path: String, body: [String: String]? = nil) async throws -> [String: Any] {
-        var req = URLRequest(url: base.appendingPathComponent(path))
-        req.timeoutInterval = 20
-        let headers = ["product": "llu.android", "version": version, "Accept": "application/json",
-                       "Content-Type": "application/json", "Cache-Control": "no-cache"]
-        for (key, value) in headers {
-            req.setValue(value, forHTTPHeaderField: key)
-        }
-        if let token {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            // Newer API versions require the SHA-256 of the user id in every request
-            req.setValue(accountId, forHTTPHeaderField: "Account-Id")
-        }
-        if let body {
-            req.httpMethod = "POST"
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
-        let (data, response) = try await URLSession.shared.data(for: req)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            if http.statusCode == 401 { token = nil }
-            throw LibreError.http(http.statusCode)
-        }
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw LibreError.badResponse
-        }
-        return json
+    private func load() {
+        guard let data = try? Data(contentsOf: fileURL),
+              let saved = try? JSONDecoder().decode([LogEvent].self, from: data) else { return }
+        events = saved
     }
 
-    private func login(email: String, password: String) async throws {
-        token = nil
-        let res = try await request("llu/auth/login", body: ["email": email, "password": password])
-        let data = res["data"] as? [String: Any] ?? [:]
-        if (data["redirect"] as? Bool) == true, let newRegion = data["region"] as? String {
-            // The account lives in another region: log in again there
-            region = newRegion
-            base = URL(string: "https://api-\(newRegion).libreview.io")!
-            return try await login(email: email, password: password)
+    private func save() {
+        // In time order; at the same minute the bolus comes before its meal
+        events.sort { a, b in
+            a.timestamp == b.timestamp ? (a.type == "bolus" && b.type != "bolus") : a.timestamp < b.timestamp
         }
-        if (res["status"] as? NSNumber)?.intValue == 4 {
-            throw LibreError.termsToAccept
+        if let data = try? JSONEncoder().encode(events) {
+            try? data.write(to: fileURL, options: .atomic)
         }
-        guard let ticket = data["authTicket"] as? [String: Any],
-              let newToken = ticket["token"] as? String,
-              let user = data["user"] as? [String: Any],
-              let userId = user["id"] as? String else {
-            throw LibreError.loginFailed
-        }
-        token = newToken
-        let expires = (ticket["expires"] as? NSNumber)?.doubleValue ?? Date().addingTimeInterval(3600).timeIntervalSince1970
-        tokenExpires = Date(timeIntervalSince1970: expires)
-        accountId = SHA256.hash(data: Data(userId.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Current glucose and the history of the last 12 hours
-    func graph(email: String, password: String) async throws -> (current: CurrentGlucose?, readings: [GlucoseReading]) {
-        if token == nil || Date() > tokenExpires.addingTimeInterval(-300) {
-            try await login(email: email, password: password)
-        }
-        if patientId == nil {
-            let res = try await request("llu/connections")
-            guard let list = res["data"] as? [[String: Any]],
-                  let id = list.first?["patientId"] as? String else {
-                throw LibreError.noConnection
+    func add(_ new: [LogEvent]) {
+        events.append(contentsOf: new)
+        save()
+    }
+
+    func update(_ changed: [LogEvent]) {
+        for e in changed {
+            if let i = events.firstIndex(where: { $0.id == e.id }) {
+                events[i] = e
             }
-            patientId = id
         }
-        let res = try await request("llu/connections/\(patientId ?? "")/graph")
-        guard let data = res["data"] as? [String: Any] else { throw LibreError.badResponse }
-
-        let history = data["graphData"] as? [[String: Any]] ?? []
-        let readings = history.compactMap { Self.reading($0) }.sorted { $0.date < $1.date }
-        var current: CurrentGlucose?
-        if let connection = data["connection"] as? [String: Any],
-           let measurement = connection["glucoseMeasurement"] as? [String: Any],
-           let reading = Self.reading(measurement) {
-            current = CurrentGlucose(reading: reading, trend: (measurement["TrendArrow"] as? NSNumber)?.intValue ?? 3)
-        }
-        return (current, readings)
+        save()
     }
 
-    /// FactoryTimestamp is in UTC, e.g. "12/7/2026 4:18:00 PM"
-    private static let timestampFormat: DateFormatter = {
+    func remove(ids: Set<UUID>) {
+        events.removeAll { ids.contains($0.id) }
+        save()
+    }
+
+    /// A free meal id for a new meal, e.g. "2026-12-07_dinner" (or "_2" if already used that day)
+    func newMealId(date: Date, name: String) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "M/d/yyyy h:mm:ss a"
+        f.dateFormat = "yyyy-MM-dd"
+        let base = "\(f.string(from: date))_\(name.isEmpty ? "meal" : name)"
+        let used = Set(events.map(\.mealId))
+        var id = base
+        var n = 2
+        while used.contains(id) {
+            id = "\(base)_\(n)"
+            n += 1
+        }
+        return id
+    }
+
+    func boluses(for meal: LogEvent) -> [LogEvent] {
+        guard !meal.mealId.isEmpty else { return [] }
+        return events.filter { $0.type == "bolus" && $0.mealId == meal.mealId }
+    }
+
+    /// The meal an event belongs to (itself for a meal, the linked meal for a bolus)
+    func meal(for event: LogEvent) -> LogEvent? {
+        if event.type == "meal" { return event }
+        guard !event.mealId.isEmpty else { return nil }
+        return events.first { $0.type == "meal" && $0.mealId == event.mealId }
+    }
+
+    /// Insulin still active from the logged boluses (same curve as env.py)
+    func insulinOnBoard(at now: Date) -> Double {
+        events.reduce(0) { sum, e in
+            guard e.type == "bolus", let units = e.insulin else { return sum }
+            let age = now.timeIntervalSince(e.timestamp) / 60
+            return age >= 0 && age < 360 ? sum + units * Insulin.onBoard(minutes: age) : sum
+        }
+    }
+
+    // MARK: CSV, same columns as data/events.csv
+
+    static let columns = ["timestamp", "type", "meal_id", "name", "carbs_g", "sugars_g", "protein_g", "fat_g",
+                          "fiber_g", "insulin_U", "insulin_type", "glucose_mgdl", "source", "notes"]
+
+    static let csvDate: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd HH:mm"
         return f
     }()
 
-    private static func reading(_ m: [String: Any]) -> GlucoseReading? {
-        guard let text = m["FactoryTimestamp"] as? String,
-              let date = timestampFormat.date(from: text),
-              let value = (m["ValueInMgPerDl"] as? NSNumber)?.doubleValue else { return nil }
-        return GlucoseReading(date: date, mgdl: value)
-    }
-}
-
-// MARK: - Keychain
-
-/// Email and password are kept in the iPhone Keychain, never in plain files
-enum Keychain {
-    private static func query(_ key: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "GlucoGym",
-         kSecAttrAccount as String: key]
+    func csv() -> String {
+        func num(_ v: Double?) -> String { v.map { String(format: "%g", $0) } ?? "" }
+        func quote(_ s: String) -> String {
+            s.contains(where: { ",\"\n".contains($0) }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s
+        }
+        var lines = [Self.columns.joined(separator: ",")]
+        for e in events {
+            let fields = [Self.csvDate.string(from: e.timestamp), e.type, e.mealId, e.name,
+                          num(e.carbs), num(e.sugars), num(e.protein), num(e.fat), num(e.fiber),
+                          num(e.insulin), e.insulinType, num(e.glucose), e.source, e.notes]
+            lines.append(fields.map(quote).joined(separator: ","))
+        }
+        return lines.joined(separator: "\n") + "\n"
     }
 
-    static func set(_ value: String, for key: String) {
-        SecItemDelete(query(key) as CFDictionary)
-        guard !value.isEmpty else { return }
-        var add = query(key)
-        add[kSecValueData as String] = Data(value.utf8)
-        // Readable after the first unlock, so the background refresh can use it
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(add as CFDictionary, nil)
+    /// Writes the CSV to a temporary file, to share it (AirDrop, Files, Mail...)
+    func exportFile() -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: "events.csv")
+        try? csv().write(to: url, atomically: true, encoding: .utf8)
+        return url
     }
 
-    static func get(_ key: String) -> String? {
-        var q = query(key)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+    /// Adds the events of a CSV file (e.g. data/events.csv), skipping those already in the log.
+    /// Returns how many events were added.
+    func importCSV(_ text: String) -> Int {
+        let rows = Self.parseCSV(text.replacingOccurrences(of: "\u{FEFF}", with: ""))
+        guard let header = rows.first else { return 0 }
+        let index = Dictionary(header.enumerated().map { ($1.trimmingCharacters(in: .whitespaces), $0) },
+                               uniquingKeysWith: { first, _ in first })
+        func value(_ row: [String], _ key: String) -> String {
+            guard let i = index[key], i < row.count else { return "" }
+            return row[i]
+        }
+        func number(_ s: String) -> Double? {
+            Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
+        }
+
+        let existing = Set(events.map { Self.key($0) })
+        var added: [LogEvent] = []
+        for row in rows.dropFirst() where row.count > 1 {
+            guard let date = Self.csvDate.date(from: value(row, "timestamp")) else { continue }
+            let e = LogEvent(timestamp: date, type: value(row, "type"), mealId: value(row, "meal_id"),
+                             name: value(row, "name"), carbs: number(value(row, "carbs_g")),
+                             sugars: number(value(row, "sugars_g")), protein: number(value(row, "protein_g")),
+                             fat: number(value(row, "fat_g")), fiber: number(value(row, "fiber_g")),
+                             insulin: number(value(row, "insulin_U")), insulinType: value(row, "insulin_type"),
+                             glucose: number(value(row, "glucose_mgdl")), source: value(row, "source"),
+                             notes: value(row, "notes"))
+            if !existing.contains(Self.key(e)) {
+                added.append(e)
+            }
+        }
+        add(added)
+        return added.count
+    }
+
+    private static func key(_ e: LogEvent) -> String {
+        "\(csvDate.string(from: e.timestamp))|\(e.type)|\(e.mealId)|\(e.name)"
+    }
+
+    /// Minimal CSV reader: commas, quoted fields with commas, quotes and new lines inside
+    static func parseCSV(_ text: String) -> [[String]] {
+        var rows: [[String]] = []
+        var row: [String] = []
+        var field = ""
+        var inQuotes = false
+        let chars = Array(text.replacingOccurrences(of: "\r\n", with: "\n"))
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if inQuotes {
+                if c == "\"" {
+                    if i + 1 < chars.count && chars[i + 1] == "\"" {
+                        field.append("\"")
+                        i += 1
+                    } else {
+                        inQuotes = false
+                    }
+                } else {
+                    field.append(c)
+                }
+            } else if c == "\"" {
+                inQuotes = true
+            } else if c == "," {
+                row.append(field)
+                field = ""
+            } else if c == "\n" {
+                row.append(field)
+                rows.append(row)
+                row = []
+                field = ""
+            } else {
+                field.append(c)
+            }
+            i += 1
+        }
+        if !field.isEmpty || !row.isEmpty {
+            row.append(field)
+            rows.append(row)
+        }
+        return rows
     }
 }

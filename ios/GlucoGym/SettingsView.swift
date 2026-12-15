@@ -1,43 +1,127 @@
-# GlucoGym for iPhone
+import SwiftUI
+import UniformTypeIdentifiers
 
-A native SwiftUI app with the same features as `monitor.html`, without a server:
+struct SettingsView: View {
+    @Environment(GlucoseStore.self) private var store
+    @Environment(EventLog.self) private var log
+    @AppStorage("demo_mode") private var demoMode = false
+    @AppStorage("carb_ratio") private var carbRatio = 0.0
+    @AppStorage("isf") private var isf = 0.0
+    @AppStorage("target") private var target = 110.0
 
-- **Glucose**: current value and trend from LibreLinkUp, 12-hour chart (target band 70–180, lines at 70 and 250), meals and boluses on the chart. Tap a meal (on the chart or in the list) to open it.
-- **Meal**: macros, standard bolus calculator (carbs / carb ratio + correction − insulin on board, rounded down to 0.5 U), save the meal and the insulin taken to the log.
-- **Meal edit**: all values of a meal and its boluses; save or go back without changes; add, edit or delete boluses.
-- **Alarms**: urgent low, low, high, falling/rising fast, signal loss, repeat, snooze, test, history.
-- **Settings**: LibreLinkUp account (kept in the Keychain), demo data, bolus settings, export/import of the log as `events.csv` (same format as `data/events.csv`).
+    @State private var email = Keychain.get("llu_email") ?? ""
+    @State private var password = Keychain.get("llu_password") ?? ""
+    @State private var accountMessage: String?
+    @State private var importing = false
+    @State private var importMessage: String?
 
-Requires iOS 17 and Xcode 15 or newer.
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Email", text: $email)
+                        .textContentType(.username)
+                        .keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("Password", text: $password)
+                        .textContentType(.password)
+                    Button("Save and connect") {
+                        hideKeyboard()
+                        Keychain.set(email.trimmingCharacters(in: .whitespaces), for: "llu_email")
+                        Keychain.set(password, for: "llu_password")
+                        UserDefaults.standard.removeObject(forKey: "llu_region")
+                        demoMode = false
+                        Task { await reconnect() }
+                    }
+                    .disabled(email.isEmpty || password.isEmpty)
+                    if let accountMessage {
+                        Text(accountMessage).font(.footnote)
+                    }
+                } header: {
+                    Text("LibreLinkUp account")
+                } footer: {
+                    Text("The account that follows your sensor in the LibreLinkUp app. Email and password stay in the iPhone Keychain.")
+                }
 
-## Build and install
+                Section {
+                    Toggle("Demo data", isOn: $demoMode)
+                        .onChange(of: demoMode) {
+                            Task { await reconnect() }
+                        }
+                } footer: {
+                    Text("A simulated day, to try the app without an account.")
+                }
 
-1. Xcode → **File › New › Project… › iOS › App**.
-   Product Name `GlucoGym`, Interface **SwiftUI**, Language **Swift**, Storage **None**, no tests.
-2. Delete the `ContentView.swift` and `GlucoGymApp.swift` that Xcode created (Move to Trash).
-3. Drag all the `.swift` files of `ios/GlucoGym/` into the project's `GlucoGym` folder in Xcode
-   (tick **Copy items if needed** and the `GlucoGym` target).
-4. Target `GlucoGym` → **General** → Minimum Deployments: **iOS 17.0**.
-5. Target → **Signing & Capabilities**:
-   - Team: your Apple ID (Xcode › Settings › Accounts to add it). Change the Bundle Identifier if Xcode says it is taken (e.g. `com.yourname.glucogym`).
-   - **+ Capability › Background Modes** → tick **Background fetch**.
-   - Optional: **+ Capability › Time Sensitive Notifications**, so alarms get through Focus modes.
-6. Target → **Info** → add the key **Permitted background task scheduler identifiers** (an array) with one item: `com.glucogym.refresh`.
-7. Connect the iPhone with the cable, choose it as run destination, press **Run** (⌘R).
-   On the iPhone: Settings › Privacy & Security › **Developer Mode** on (the phone restarts), then Settings › General › VPN & Device Management → trust your developer certificate.
+                Section {
+                    NumberField(label: "Carb ratio", unit: "g/U", value: positive($carbRatio))
+                    NumberField(label: "Sensitivity (ISF)", unit: "mg/dL", value: positive($isf))
+                    NumberField(label: "Target", unit: "mg/dL", value: positive($target))
+                } header: {
+                    Text("Bolus calculator")
+                } footer: {
+                    Text("Carb ratio: grams of carbs covered by 1 U. ISF: how many mg/dL 1 U lowers. Use the values agreed with your diabetes team.")
+                }
 
-With a free Apple ID the app expires after 7 days: connect the phone and press Run again. A paid developer account lasts a year.
+                Section {
+                    ShareLink(item: log.exportFile()) {
+                        Label("Export log (events.csv)", systemImage: "square.and.arrow.up")
+                    }
+                    Button {
+                        importing = true
+                    } label: {
+                        Label("Import events.csv", systemImage: "square.and.arrow.down")
+                    }
+                    if let importMessage {
+                        Text(importMessage).font(.footnote)
+                    }
+                } header: {
+                    Text("Meal log · \(log.events.count) events")
+                } footer: {
+                    Text("Same format as data/events.csv: export it to the Mac (AirDrop or Files) for dataset.py, or import the one you already have. Events already in the log are skipped.")
+                }
 
-## First start
+                Section {
+                    Text("GlucoGym is a study project, not a medical device. Insulin advice is only a suggestion: always check it yourself. LibreLinkUp is used through unofficial endpoints that can stop working.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Settings")
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.commaSeparatedText, .plainText]) { result in
+                importMessage = importFile(result)
+            }
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { hideKeyboard() }
+                }
+            }
+        }
+    }
 
-- Allow notifications.
-- Settings → LibreLinkUp email and password → **Save and connect** (or turn on **Demo data** to try it).
-- Settings → carb ratio, ISF and target.
-- Settings → **Import events.csv** to bring in the log you already have (AirDrop it to the iPhone or put it in iCloud Drive first).
+    /// The stored settings use 0 for "not set"; the field shows it empty
+    private func positive(_ value: Binding<Double>) -> Binding<Double?> {
+        Binding(get: { value.wrappedValue > 0 ? value.wrappedValue : nil },
+                set: { value.wrappedValue = max(0, $0 ?? 0) })
+    }
 
-## Limits
+    private func reconnect() async {
+        store.resetConnection()
+        await store.refresh()
+        accountMessage = store.lastError ?? (store.current != nil ? "Connected." : nil)
+    }
 
-- iOS runs apps in the background only now and then (every 15–30 minutes at best, not guaranteed). Alarms are reliable only while the app is open: keep the LibreLink alarms on.
-- LibreLinkUp is used through unofficial endpoints, the same used by Nightscout and other open-source tools; Abbott can change them.
-- The PPO agent is not in the app yet (it needs a Core ML export of the policy): the app uses the standard calculator.
-- Study project, not a medical device: always check the dose yourself.
+    private func importFile(_ result: Result<URL, Error>) -> String {
+        guard case .success(let url) = result else { return "Import cancelled." }
+        let access = url.startAccessingSecurityScopedResource()
+        defer {
+            if access { url.stopAccessingSecurityScopedResource() }
+        }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            return "Cannot read the file."
+        }
+        let added = log.importCSV(text)
+        return "Imported \(added) new events."
+    }
+}

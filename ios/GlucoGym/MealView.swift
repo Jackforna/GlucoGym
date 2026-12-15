@@ -1,96 +1,223 @@
 import SwiftUI
-import UserNotifications
+import UIKit
 
-struct AlarmsView: View {
-    @Environment(AlarmManager.self) private var alarms
-    @State private var permission: UNAuthorizationStatus = .notDetermined
+/// A text field for numbers: accepts "12,5" and "12.5"; empty means no value
+struct NumberField: View {
+    let label: String
+    let unit: String
+    @Binding var value: Double?
+    @State private var text = ""
 
     var body: some View {
-        @Bindable var alarms = alarms
+        HStack {
+            Text(label)
+            Spacer()
+            TextField("0", text: $text)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: 110)
+            Text(unit)
+                .foregroundStyle(.secondary)
+                .frame(width: 44, alignment: .leading)
+        }
+        .onAppear { text = formatNumber(value) }
+        .onChange(of: text) { _, newText in value = parseNumber(newText) }
+    }
+}
+
+/// Closes the keyboard
+@MainActor
+func hideKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+struct MealView: View {
+    @Environment(GlucoseStore.self) private var store
+    @Environment(EventLog.self) private var log
+    @AppStorage("carb_ratio") private var carbRatio = 0.0
+    @AppStorage("isf") private var isf = 0.0
+    @AppStorage("target") private var target = 110.0
+
+    @State private var formId = UUID()
+    @State private var name = MealNames.all[1]
+    @State private var time = Date()
+    @State private var carbs: Double?
+    @State private var sugars: Double?
+    @State private var protein: Double?
+    @State private var fat: Double?
+    @State private var fiber: Double?
+    @State private var glucose: Double?
+    @State private var advice: BolusAdvice?
+    @State private var warnings: [String] = []
+    @State private var units: Double?
+    @State private var bolusKind = "prebolus"
+    @State private var bolusTime = Date()
+    @State private var notes = ""
+    @State private var saved: String?
+
+    private var settings: BolusSettings { BolusSettings(carbRatio: carbRatio, isf: isf, target: target) }
+
+    var body: some View {
         NavigationStack {
             Form {
+                Section("Meal") {
+                    Picker("Meal", selection: $name) {
+                        ForEach(MealNames.all, id: \.self) { Text($0.capitalized) }
+                    }
+                    DatePicker("Time", selection: $time)
+                    NumberField(label: "Carbohydrates", unit: "g", value: $carbs)
+                    NumberField(label: "of which sugars", unit: "g", value: $sugars)
+                    NumberField(label: "Protein", unit: "g", value: $protein)
+                    NumberField(label: "Fat", unit: "g", value: $fat)
+                    NumberField(label: "Fiber", unit: "g", value: $fiber)
+                }
                 Section {
-                    threshold("Urgent low", isOn: $alarms.settings.urgentLowOn, value: $alarms.settings.urgentLow,
-                              range: 40...70, step: 1, unit: "mg/dL")
-                    threshold("Low", isOn: $alarms.settings.lowOn, value: $alarms.settings.low,
-                              range: 55...120, step: 5, unit: "mg/dL")
-                    threshold("High", isOn: $alarms.settings.highOn, value: $alarms.settings.high,
-                              range: 140...400, step: 10, unit: "mg/dL")
-                    Toggle("Falling fast", isOn: $alarms.settings.fallingFast)
-                    Toggle("Rising fast", isOn: $alarms.settings.risingFast)
-                    threshold("Signal loss", isOn: $alarms.settings.signalLossOn, value: $alarms.settings.signalLoss,
-                              range: 10...120, step: 5, unit: "min")
+                    NumberField(label: "Glucose", unit: "mg/dL", value: $glucose)
+                    if let cur = store.current {
+                        Button("Use the sensor: \(Int(cur.reading.mgdl)) mg/dL") {
+                            glucose = cur.reading.mgdl
+                            formId = UUID()
+                        }
+                    }
                 } header: {
-                    Text("Alarms")
+                    Text("Glucose now")
                 } footer: {
-                    Text("The urgent low alarm also sounds during a snooze.")
+                    Text("Empty = the last sensor reading.")
                 }
-
-                Section("Behaviour") {
-                    Stepper("Repeat every \(Int(alarms.settings.repeatMinutes)) min",
-                            value: $alarms.settings.repeatMinutes, in: 5...120, step: 5)
-                    Toggle("Sound", isOn: $alarms.settings.sound)
-                    if let until = alarms.snoozedUntil, until > Date() {
-                        Text("Snoozed until \(until.formatted(date: .omitted, time: .shortened))")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
                 Section {
-                    if permission != .authorized {
-                        Button("Allow notifications") {
-                            Task {
-                                await alarms.requestPermission()
-                                await readPermission()
-                            }
-                        }
-                        if permission == .denied {
-                            Text("Notifications are off: turn them on in Settings › GlucoGym › Notifications.")
-                                .foregroundStyle(.red)
-                        }
+                    Button("Calculate insulin", action: calculate)
+                        .frame(maxWidth: .infinity)
+                        .bold()
+                        .disabled(carbs == nil || !settings.isComplete)
+                    if !settings.isComplete {
+                        Text("Set carb ratio and ISF in Settings first.")
+                            .foregroundStyle(.red)
                     }
-                    Button("Test alarm") { alarms.test() }
-                } footer: {
-                    Text("iOS wakes the app in the background only now and then (every 15–30 minutes at best). These alarms are reliable only with the app open: keep the LibreLink alarms on for hypoglycemia.")
                 }
-
-                Section("History") {
-                    if alarms.history.isEmpty {
-                        Text("No alarms yet.").foregroundStyle(.secondary)
+                if let advice {
+                    adviceSection(advice)
+                }
+                Section("Insulin taken") {
+                    NumberField(label: "Units", unit: "U", value: $units)
+                    Picker("Type", selection: $bolusKind) {
+                        ForEach(["prebolus", "meal bolus", "postbolus"], id: \.self) { Text($0) }
                     }
-                    ForEach(alarms.history.prefix(50)) { record in
-                        HStack {
-                            Image(systemName: record.kind.contains("low") ? "arrow.down.circle.fill" : "bell.fill")
-                                .foregroundStyle(record.kind.contains("low") ? .red : .orange)
-                            Text(record.message)
-                            Spacer()
-                            Text(record.date.formatted(date: .abbreviated, time: .shortened))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if !alarms.history.isEmpty {
-                        Button("Clear history", role: .destructive) { alarms.clearHistory() }
+                    DatePicker("Time", selection: $bolusTime)
+                    TextField("Notes", text: $notes, axis: .vertical)
+                }
+                Section {
+                    Button("Save meal to the log", action: save)
+                        .frame(maxWidth: .infinity)
+                        .bold()
+                        .disabled(carbs == nil)
+                    if let saved {
+                        Label(saved, systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
                     }
                 }
             }
-            .navigationTitle("Alarms")
-            .task { await readPermission() }
+            .id(formId)
+            .navigationTitle("Meal")
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { hideKeyboard() }
+                }
+            }
         }
     }
 
-    private func threshold(_ title: String, isOn: Binding<Bool>, value: Binding<Double>,
-                           range: ClosedRange<Double>, step: Double, unit: String) -> some View {
-        VStack(alignment: .leading) {
-            Toggle(title, isOn: isOn)
-            if isOn.wrappedValue {
-                Stepper("\(Int(value.wrappedValue)) \(unit)", value: value, in: range, step: step)
+    private func adviceSection(_ a: BolusAdvice) -> some View {
+        Section("Standard calculator") {
+            row("Meal", "\(formatNumber(a.mealUnits)) U")
+            row("Correction", "\(formatNumber(a.correctionUnits)) U")
+            row("Insulin on board", "−\(formatNumber(a.insulinOnBoard)) U")
+            HStack {
+                Text("Suggested dose").bold()
+                Spacer()
+                Text("\(formatNumber(a.dose)) U")
+                    .font(.title2.bold())
+                    .foregroundStyle(.blue)
+            }
+            if a.fpu >= 1 {
+                Text("\(formatNumber(a.fpu)) fat-protein units: expect a slower rise of about \(Int(a.fpu * 10)) g of carbs after 3–5 hours (not in the dose).")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            ForEach(warnings, id: \.self) { w in
+                Label(w, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            }
+            Text("Advice only: always check the dose yourself.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
-    private func readPermission() async {
-        permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(value).foregroundStyle(.secondary)
+        }
+    }
+
+    private func calculate() {
+        hideKeyboard()
+        var notes: [String] = []
+        let bg = glucose ?? store.current?.reading.mgdl
+        guard let bg else {
+            warnings = ["No glucose value: type it or wait for the sensor."]
+            advice = nil
+            return
+        }
+        if glucose == nil, let age = store.readingAge, age > 15 {
+            notes.append("The sensor reading is \(age) minutes old.")
+        }
+        if bg < 70 {
+            notes.append("Glucose below 70: treat the hypo first, no bolus now.")
+        } else if bg < 90 {
+            notes.append("Glucose below 90: consider injecting later, at the start of the meal.")
+        }
+        if glucose == nil, store.current?.trend == 1 {
+            notes.append("Glucose is falling fast.")
+        }
+        if log.events.isEmpty {
+            notes.append("No boluses in the log: insulin on board counts as 0.")
+        }
+        let result = BolusCalculator.standard(carbs: carbs ?? 0, protein: protein ?? 0, fat: fat ?? 0, glucose: bg,
+                                              insulinOnBoard: log.insulinOnBoard(at: Date()), settings: settings)
+        advice = result
+        warnings = notes
+        if units == nil {
+            units = result.dose
+        }
+        // Rebuilds the fields so they show the values set here
+        formId = UUID()
+    }
+
+    private func save() {
+        hideKeyboard()
+        if let s = sugars, let c = carbs, s > c {
+            saved = nil
+            warnings = ["Sugars cannot be more than carbohydrates."]
+            return
+        }
+        let mealId = log.newMealId(date: time, name: name)
+        var events = [LogEvent(timestamp: time, type: "meal", mealId: mealId, name: name, carbs: carbs,
+                               sugars: sugars, protein: protein, fat: fat, fiber: fiber,
+                               glucose: glucose ?? store.current?.reading.mgdl, notes: notes)]
+        if let u = units, u > 0 {
+            events.append(LogEvent(timestamp: bolusTime, type: "bolus", mealId: mealId, name: bolusKind,
+                                   insulin: u, insulinType: "rapid"))
+        }
+        log.add(events)
+        let insulinText = (units ?? 0) > 0 ? ", \(formatNumber(units)) U" : ""
+        saved = "Saved: \(name) \(formatNumber(carbs ?? 0)) g\(insulinText)"
+        carbs = nil; sugars = nil; protein = nil; fat = nil; fiber = nil; glucose = nil
+        units = nil; notes = ""; advice = nil; warnings = []
+        time = Date(); bolusTime = Date()
+        formId = UUID()
     }
 }
