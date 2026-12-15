@@ -20,7 +20,7 @@ The log only contains raw data: everything that depends on the model (curves, IO
 computed here, so changing the simulator parameters never requires touching the data.
 
 Usage:
-    python dataset.py data/my_libre_export.csv
+    python dataset.py                         (reads data/glucose_storic.csv and data/events.csv)
     python dataset.py data/my_libre_export.csv --events data/events.csv --out data/dataset_5min.csv
 
 The output dataset has one row every 5 minutes with:
@@ -39,7 +39,7 @@ import numpy as np
 import pandas as pd
 
 from env import DT, Gluco_env, absorbed_fraction, insulin_on_board
-from load_libre import load_libre
+from load_libre import GLUCOSE_FILE, load_libre
 
 MACRO = ["carbs_g", "sugars_g", "protein_g", "fat_g", "fiber_g"]
 EVENT_TYPES = {"meal", "bolus", "sugar", "basal", "activity", "note"}
@@ -170,7 +170,7 @@ def build_dataset(glucose, ev, env=None, max_gap_min=15):
 
 def main():
     parser = argparse.ArgumentParser(description="Builds the 5-minute dataset from the event log and the Libre")
-    parser.add_argument("libre_csv", help="CSV file exported from LibreView")
+    parser.add_argument("libre_csv", nargs="?", default=GLUCOSE_FILE, help=f"CSV file exported from LibreView (default {GLUCOSE_FILE})")
     parser.add_argument("--events", default="data/events.csv", help="event log")
     parser.add_argument("--out", default="data/dataset_5min.csv", help="output dataset file")
     parser.add_argument("--logged-only", action="store_true", help="keep only the days with a filled-in log")

@@ -1,0 +1,834 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GlucoGym Monitor</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2430; --muted: #6b7380; --grid: #e4e7ec;
+    --range: rgba(46, 160, 90, 0.12); --low: #d43c3c; --ok: #2a9d5c; --high: #e08a1e; --vhigh: #c2410c;
+    --line: #3b6fd8; --meal: #e08a1e; --bolus: #3b6fd8; --sugar: #d43c3c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b; --card: #1b2029; --text: #e7eaf0; --muted: #959cab; --grid: #2a303b;
+      --range: rgba(46, 160, 90, 0.16); --line: #6f9cff; --bolus: #6f9cff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 20px 16px 32px; }
+  header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+           margin-bottom: 14px; }
+  header .source { display: block; margin-top: 2px; }
+  .tabs { display: flex; gap: 4px; background: var(--card); padding: 4px; border-radius: 12px;
+          box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+  .tabs a { display: flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: 9px;
+            color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 600; }
+  .tabs a:hover { color: var(--text); }
+  .tabs a.active { background: var(--line); color: #fff; }
+  .tabs svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2;
+              stroke-linecap: round; stroke-linejoin: round; }
+  .page { display: none; }
+  .page.active { display: block; }
+  .mini { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; padding: 12px 18px;
+          background: var(--card); border-radius: 14px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); color: var(--muted);
+          font-size: 14px; }
+  .mini b { font-size: 26px; font-variant-numeric: tabular-nums; }
+  .arrow.small { font-size: 24px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .source { color: var(--muted); font-size: 13px; }
+  .card { background: var(--card); border-radius: 14px; padding: 18px 20px;
+          box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+  .top { display: grid; grid-template-columns: auto 1fr; gap: 16px; margin-bottom: 16px; }
+  .now { display: flex; align-items: center; gap: 14px; min-width: 240px; }
+  .value { font-size: 64px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  .unit { color: var(--muted); font-size: 14px; }
+  .arrow { font-size: 44px; line-height: 1; display: inline-block; transition: transform .3s; }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .stat { text-align: center; padding: 6px 4px; }
+  .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .chart { position: relative; }
+  svg { width: 100%; height: auto; display: block; }
+  .tip { position: absolute; pointer-events: none; background: var(--text); color: var(--bg);
+         font-size: 12px; padding: 4px 8px; border-radius: 6px; white-space: nowrap; display: none; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px;
+              vertical-align: -1px; }
+  .banner { display: none; margin-bottom: 14px; padding: 10px 14px; border-radius: 10px;
+            background: rgba(212, 60, 60, 0.12); color: var(--low); font-size: 14px; }
+  .meal { margin-top: 0; }
+  .meal h2 { font-size: 16px; margin: 0 0 12px; font-weight: 600; }
+  .form { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px 12px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  input, select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--grid);
+                  border-radius: 8px; padding: 7px 9px; width: 100%; }
+  input:focus, select:focus { outline: 2px solid var(--line); outline-offset: -1px; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: 9px 16px; cursor: pointer;
+           background: var(--line); color: #fff; }
+  button.secondary { background: transparent; color: var(--line); border: 1px solid var(--line); }
+  button:disabled { opacity: .5; cursor: default; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+  .results { display: none; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
+  .result { border: 1px solid var(--grid); border-radius: 12px; padding: 14px 16px; }
+  .result h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .dose { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .dose small { font-size: 16px; color: var(--muted); font-weight: 500; }
+  .rows { margin-top: 8px; font-size: 13px; }
+  .rows div { display: flex; justify-content: space-between; padding: 3px 0; border-bottom: 1px dashed var(--grid); }
+  .rows div:last-child { border-bottom: 0; }
+  .note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .warn { display: none; margin-top: 14px; padding: 10px 14px; border-radius: 10px; font-size: 14px;
+          background: rgba(224, 138, 30, 0.14); color: var(--high); }
+  .tag { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 99px; margin-left: 6px;
+         background: rgba(224, 138, 30, 0.16); color: var(--high); vertical-align: 2px; }
+  details { margin-top: 14px; font-size: 13px; }
+  summary { cursor: pointer; color: var(--muted); }
+  .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 12px;
+              margin-top: 10px; align-items: end; }
+  .ok { color: var(--ok); font-size: 13px; }
+  @media (max-width: 640px) { .results { grid-template-columns: 1fr; } }
+  footer { color: var(--muted); font-size: 12px; margin-top: 14px; }
+  h2 { font-size: 16px; margin: 0 0 12px; font-weight: 600; }
+  .tabs a { position: relative; }
+  .dot { display: none; position: absolute; top: 5px; right: 8px; width: 8px; height: 8px; border-radius: 50%;
+         background: var(--low); }
+  .dot.on { display: block; }
+  .status { margin: 0 0 14px; font-size: 14px; color: var(--muted); }
+  .status.on { color: var(--low); font-weight: 600; }
+  .alarm-list { display: grid; gap: 2px; }
+  .switch { flex-direction: row; align-items: center; gap: 10px; font-size: 14px; color: var(--text);
+            padding: 8px 0; border-bottom: 1px dashed var(--grid); }
+  .switch input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--line); flex: none; }
+  .switch.plain { padding-left: 28px; }
+  .switch span { flex: 1; }
+  .switch input[type=number] { width: 90px; flex: none; }
+  .switch em { font-style: normal; color: var(--muted); font-size: 12px; width: 44px; flex: none; }
+  .switch em.wide { width: auto; text-align: right; }
+  .history { margin-top: 16px; }
+  .history-head { display: flex; justify-content: space-between; align-items: baseline; }
+  button.small { padding: 5px 12px; font-size: 13px; }
+  .alarm { display: none; position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 20;
+           width: min(560px, calc(100% - 24px)); background: var(--card); border-left: 6px solid var(--low);
+           border-radius: 12px; padding: 14px 16px; box-shadow: 0 8px 30px rgba(0,0,0,0.25);
+           gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .alarm.show { display: flex; }
+  .alarm.warn { border-left-color: var(--high); }
+  .alarm b { display: block; color: var(--low); font-size: 16px; }
+  .alarm.warn b { color: var(--high); }
+  .alarm span { font-size: 14px; color: var(--muted); }
+  .alarm-actions { display: flex; gap: 8px; }
+  .edit-head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+  .edit-head h2 { margin: 0; }
+  textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--grid);
+             border-radius: 8px; padding: 7px 9px; width: 100%; resize: vertical; }
+  .full { margin-top: 12px; }
+  .derived { margin-top: 12px; }
+  h3.sub { font-size: 13px; color: var(--muted); font-weight: 600; margin: 16px 0 8px; }
+  .span2 { grid-column: span 2; }
+  .bolus-row { display: grid; grid-template-columns: 120px 1fr 1fr; gap: 10px 12px; align-items: end; margin-bottom: 8px; }
+  .bolus-row .kind { font-size: 13px; font-weight: 600; padding-bottom: 9px; }
+  .clickable { cursor: pointer; }
+  @media (max-width: 640px) {
+    .bolus-row { grid-template-columns: 1fr 1fr; margin-bottom: 14px; }
+    .bolus-row .kind { grid-column: 1 / -1; padding: 0; }
+  }
+  @media (max-width: 640px) {
+    /* On the phone the menu becomes a bar at the bottom of the screen, like an app */
+    body { padding-bottom: 72px; }
+    .tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; justify-content: space-around;
+            border-radius: 0; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); gap: 0;
+            box-shadow: 0 -1px 4px rgba(0,0,0,0.1); }
+    .tabs a { flex-direction: column; gap: 2px; font-size: 11px; padding: 6px 12px; flex: 1; align-items: center; }
+    .dot { right: calc(50% - 18px); top: 4px; }
+    .tabs a.active { background: transparent; color: var(--line); }
+    .tabs svg { width: 24px; height: 24px; }
+    .top { grid-template-columns: 1fr; }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .value { font-size: 54px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>GlucoGym Monitor</h1>
+      <span class="source" id="source">loading…</span>
+    </div>
+    <nav class="tabs" aria-label="Pages">
+      <a href="#monitor" data-page="monitor" title="Glucose"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>Glucose</span></a>
+      <a href="#meal" data-page="meal" title="Meal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg><span>Meal</span></a>
+      <a href="#alarms" data-page="alarms" title="Alarms"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span>Alarms</span><i class="dot" id="alarm_dot"></i></a>
+    </nav>
+  </header>
+  <div class="banner" id="banner"></div>
+  <div class="alarm" id="alarm" role="alertdialog" aria-live="assertive">
+    <div><b id="alarm_title"></b><span id="alarm_text"></span></div>
+    <div class="alarm-actions">
+      <button id="alarm_snooze">Snooze 30 min</button>
+      <button class="secondary" id="alarm_ok">OK</button>
+    </div>
+  </div>
+
+  <section class="page" id="page-monitor">
+  <div class="top">
+    <div class="card now">
+      <div>
+        <div><span class="value" id="value">--</span> <span class="unit">mg/dL</span></div>
+        <div class="meta" id="trend">&nbsp;</div>
+        <div class="meta" id="age">&nbsp;</div>
+      </div>
+      <span class="arrow" id="arrow"></span>
+    </div>
+    <div class="card stats">
+      <div class="stat"><b id="tir">--</b><span>in range 70–180 (12 h)</span></div>
+      <div class="stat"><b id="mean">--</b><span>mean (12 h)</span></div>
+      <div class="stat"><b id="min">--</b><span>min (12 h)</span></div>
+      <div class="stat"><b id="max">--</b><span>max (12 h)</span></div>
+    </div>
+  </div>
+
+  <div class="card chart">
+    <svg id="chart" viewBox="0 0 900 380" role="img" aria-label="Glucose over the last 12 hours"></svg>
+    <div class="tip" id="tip"></div>
+    <div class="legend">
+      <span><i style="background:var(--range)"></i>target range 70–180</span>
+      <span><i style="background:var(--meal)"></i>meal (g carbs)</span>
+      <span><i style="background:var(--bolus)"></i>insulin (U)</span>
+      <span><i style="background:var(--sugar)"></i>sugar</span>
+    </div>
+  </div>
+
+  </section>
+
+  <section class="page" id="page-meal">
+  <div class="mini" id="mini">
+    <span>Glucose now</span>
+    <b id="mini_value">--</b><span class="arrow small" id="mini_arrow"></span>
+    <span id="mini_age"></span>
+  </div>
+  <div class="card meal">
+    <h2>Meal and bolus</h2>
+    <div class="form">
+      <label>Meal
+        <select id="m_name">
+          <option value="breakfast">breakfast</option><option value="lunch">lunch</option>
+          <option value="dinner">dinner</option><option value="snack">snack</option>
+        </select></label>
+      <label>Carbohydrates (g)<input id="m_carbs_g" type="number" min="0" step="1" inputmode="decimal"></label>
+      <label>of which sugars (g)<input id="m_sugars_g" type="number" min="0" step="1" inputmode="decimal"></label>
+      <label>Protein (g)<input id="m_protein_g" type="number" min="0" step="1" inputmode="decimal"></label>
+      <label>Fat (g)<input id="m_fat_g" type="number" min="0" step="1" inputmode="decimal"></label>
+      <label>Fibre (g)<input id="m_fiber_g" type="number" min="0" step="1" inputmode="decimal"></label>
+      <label>Meal starts in (min)<input id="m_minutes" type="number" min="0" max="60" step="5" value="0"></label>
+    </div>
+    <div class="actions">
+      <button id="calc">Calculate bolus</button>
+      <span class="note" id="calc_msg"></span>
+    </div>
+    <div class="warn" id="warn"></div>
+
+    <div class="results" id="results">
+      <div class="result">
+        <h3>Standard bolus calculator</h3>
+        <div class="dose" id="std_dose">--</div>
+        <div class="rows" id="std_rows"></div>
+        <div class="note" id="std_note"></div>
+      </div>
+      <div class="result">
+        <h3>GlucoGym agent <span class="tag">experimental</span></h3>
+        <div class="dose" id="ag_dose">--</div>
+        <div class="rows" id="ag_rows"></div>
+        <div class="note">Trained on simulated patients, never validated on real data: for comparison only.</div>
+      </div>
+    </div>
+
+    <div class="actions" id="log_box" style="display:none">
+      <label style="max-width:180px">Insulin actually taken (U)<input id="m_taken" type="number" min="0" step="0.5"></label>
+      <button class="secondary" id="log">Save meal to the log</button>
+      <span class="note" id="log_msg"></span>
+    </div>
+
+    <details id="settings_box">
+      <summary>Settings (from your diabetologist)</summary>
+      <div class="settings">
+        <label>Carb ratio (g per U)<input id="s_carb_ratio" type="number" min="2" max="50" step="0.5"></label>
+        <label>ISF (mg/dL per U)<input id="s_isf" type="number" min="5" max="200" step="1"></label>
+        <label>Target (mg/dL)<input id="s_target" type="number" min="80" max="160" step="5" value="110"></label>
+        <div><button class="secondary" id="save_settings">Save settings</button> <span class="ok" id="s_msg"></span></div>
+      </div>
+    </details>
+  </div>
+  </section>
+
+  <section class="page" id="page-alarms">
+  <div class="card">
+    <h2>Alarms</h2>
+    <p class="status" id="alarm_status">No active alarms.</p>
+    <div class="alarm-list">
+      <label class="switch"><input type="checkbox" id="a_urgent_low_on"><span>Urgent low below</span>
+        <input type="number" id="a_urgent_low_value" min="40" max="70" step="1"><em>mg/dL</em></label>
+      <label class="switch"><input type="checkbox" id="a_low_on"><span>Low below</span>
+        <input type="number" id="a_low_value" min="55" max="100" step="1"><em>mg/dL</em></label>
+      <label class="switch"><input type="checkbox" id="a_high_on"><span>High above</span>
+        <input type="number" id="a_high_value" min="140" max="400" step="5"><em>mg/dL</em></label>
+      <label class="switch"><input type="checkbox" id="a_falling_fast_on"><span>Falling fast</span>
+        <em class="wide">more than 2 mg/dL per minute</em></label>
+      <label class="switch"><input type="checkbox" id="a_rising_fast_on"><span>Rising fast</span>
+        <em class="wide">more than 2 mg/dL per minute</em></label>
+      <label class="switch"><input type="checkbox" id="a_signal_loss_on"><span>No new reading for</span>
+        <input type="number" id="a_signal_loss_value" min="10" max="120" step="5"><em>min</em></label>
+      <label class="switch"><input type="checkbox" id="a_sound"><span>Sound</span>
+        <em class="wide" id="sound_hint">plays while this page is open</em></label>
+      <label class="switch plain"><span>Repeat while active every</span>
+        <input type="number" id="a_repeat_min" min="5" max="120" step="5"><em>min</em></label>
+    </div>
+    <div class="actions">
+      <button id="save_alarms">Save alarms</button>
+      <button class="secondary" id="test_alarm">Test alarm</button>
+      <button class="secondary" id="notify_btn">Enable notifications</button>
+      <span class="note" id="alarm_msg"></span>
+    </div>
+    <p class="note">Alarms only work while this page is open in a browser and the computer is awake.
+      Keep the alarms of the Libre app on: this page does not replace them.</p>
+  </div>
+  <div class="card history">
+    <div class="history-head"><h2>Recent alarms</h2><button class="secondary small" id="clear_history">Clear</button></div>
+    <div id="history_list" class="rows"></div>
+  </div>
+  </section>
+
+  <section class="page" id="page-edit">
+  <div class="card meal">
+    <div class="edit-head">
+      <button class="secondary small" id="edit_back">← Back</button>
+      <h2 id="edit_title">Meal</h2>
+    </div>
+    <div class="form" id="edit_form">
+      <label class="span2">Date and time<input id="e_timestamp" type="datetime-local"></label>
+      <label>Meal<select id="e_name"></select></label>
+      <label>Carbohydrates (g)<input id="e_carbs_g" type="number" min="0" step="0.1" inputmode="decimal"></label>
+      <label>of which sugars (g)<input id="e_sugars_g" type="number" min="0" step="0.1" inputmode="decimal"></label>
+      <label>Protein (g)<input id="e_protein_g" type="number" min="0" step="0.1" inputmode="decimal"></label>
+      <label>Fat (g)<input id="e_fat_g" type="number" min="0" step="0.1" inputmode="decimal"></label>
+      <label>Fibre (g)<input id="e_fiber_g" type="number" min="0" step="0.1" inputmode="decimal"></label>
+      <label>Source<select id="e_source"><option value="manual">manual</option><option value="estimate">estimate</option></select></label>
+    </div>
+    <label class="full">Notes<textarea id="e_notes" rows="3"></textarea></label>
+    <div class="rows derived" id="e_derived"></div>
+    <h3 class="sub">Insulin for this meal</h3>
+    <div id="e_boluses"></div>
+    <div class="actions">
+      <button id="edit_save">Save changes</button>
+      <button class="secondary" id="edit_cancel">Back without saving</button>
+      <span class="note" id="edit_msg"></span>
+    </div>
+  </div>
+  </section>
+
+  <footer>Data from LibreLinkUp, refreshed every minute. Research tool only: suggestions are not medical advice, always check the dose yourself.</footer>
+</main>
+
+<script>
+let W = 900, H = 360;
+let lastData = null;
+
+// ---------- Pages: #monitor (glucose chart), #meal (meal and bolus), #alarms, #edit/<id> (one meal) ----------
+const currentPage = () => {
+  const h = location.hash;
+  if (h.startsWith("#edit/")) return "edit";
+  return ["#meal", "#alarms"].includes(h) ? h.slice(1) : "monitor";
+};
+let inAppNavigation = false;          // true once the user moved between pages, so "back" can use the history
+function showPage() {
+  const page = currentPage();
+  if (page === "edit") openMeal(+location.hash.split("/")[1]);
+  for (const sec of document.querySelectorAll(".page")) sec.classList.toggle("active", sec.id === "page-" + page);
+  for (const a of document.querySelectorAll(".tabs a")) {
+    a.classList.toggle("active", a.dataset.page === page);
+    a.setAttribute("aria-current", a.dataset.page === page ? "page" : "false");
+  }
+  if (page === "monitor" && lastData) draw(lastData);     // the chart needs to be visible to get its size
+  window.scrollTo(0, 0);
+}
+addEventListener("hashchange", () => { inAppNavigation = true; showPage(); });
+const PAD = { l: 40, r: 14, t: 14, b: 70 };
+const YMAX = 350, HOURS = 12;
+const ARROWS = { 1: 90, 2: 45, 3: 0, 4: -45, 5: -90 };   // rotation of the → arrow
+
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const color = g => g < 70 ? css("--low") : g <= 180 ? css("--ok") : g <= 250 ? css("--high") : css("--vhigh");
+const el = (tag, attrs, parent) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+};
+const hhmm = d => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+function draw(data) {
+  const svg = document.getElementById("chart");
+  svg.innerHTML = "";
+  // Drawn at the real size of the card, so text keeps the same size on phone and desktop
+  W = Math.max(320, Math.round(svg.parentElement.clientWidth - 40));
+  H = W < 600 ? 320 : 380;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const step = W < 600 ? 4 : 2;      // hours between time labels
+  const end = new Date(), start = new Date(end - HOURS * 3600e3);
+  const x = t => PAD.l + (t - start) / (end - start) * (W - PAD.l - PAD.r);
+  const y = g => PAD.t + (1 - Math.min(g, YMAX) / YMAX) * (H - PAD.t - PAD.b);
+
+  // Target range and grid
+  el("rect", { x: PAD.l, y: y(180), width: W - PAD.l - PAD.r, height: y(70) - y(180), fill: css("--range") }, svg);
+  for (const g of [70, 180, 250]) {
+    el("line", { x1: PAD.l, x2: W - PAD.r, y1: y(g), y2: y(g), stroke: g === 180 ? css("--grid") : css("--low"),
+                 "stroke-dasharray": g === 180 ? "" : "4 4", "stroke-width": 1, opacity: g === 180 ? 1 : 0.5 }, svg);
+  }
+  for (const g of [0, 70, 180, 250, 350]) {
+    el("text", { x: PAD.l - 8, y: y(g) + 4, "text-anchor": "end", "font-size": 11, fill: css("--muted") }, svg)
+      .textContent = g;
+  }
+  const first = new Date(start); first.setMinutes(0, 0, 0);
+  for (let t = new Date(+first + 3600e3); t <= end; t = new Date(+t + 3600e3)) {
+    if (t.getHours() % step) continue;
+    el("line", { x1: x(t), x2: x(t), y1: PAD.t, y2: H - PAD.b, stroke: css("--grid"), "stroke-width": 1 }, svg);
+    el("text", { x: x(t), y: H - PAD.b + 16, "text-anchor": "middle", "font-size": 11, fill: css("--muted") }, svg)
+      .textContent = hhmm(t);
+  }
+
+  // Glucose line, broken where readings are missing for more than 20 minutes.
+  // The last point (current reading) is always joined to the previous one: LibreLinkUp gives the history
+  // every 15 minutes while the current value is updated every minute, so they can be further apart.
+  const pts = data.points.map(p => ({ t: new Date(p.t), g: p.mgdl })).filter(p => p.t >= start);
+  let d = "", prev = null;
+  for (const [i, p] of pts.entries()) {
+    const join = prev && (p.t - prev.t <= 20 * 60e3 || i === pts.length - 1);
+    d += (join ? "L" : "M") + x(p.t).toFixed(1) + "," + y(p.g).toFixed(1);
+    prev = p;
+  }
+  el("path", { d, fill: "none", stroke: css("--line"), "stroke-width": 2.2, "stroke-linejoin": "round" }, svg);
+  for (const p of pts) el("circle", { cx: x(p.t), cy: y(p.g), r: 2.6, fill: color(p.g) }, svg);
+  if (pts.length) {
+    const last = pts[pts.length - 1];
+    el("circle", { cx: x(last.t), cy: y(last.g), r: 6, fill: color(last.g), stroke: css("--card"), "stroke-width": 2 }, svg);
+  }
+
+  // Meals, insulin and sugar from the local event log
+  for (const e of data.events || []) {
+    const t = new Date(e.t);
+    if (t < start || t > end) continue;
+    // Meals on the first row under the chart, insulin and sugar on the second, so labels never overlap
+    const base = H - PAD.b + (e.type === "meal" ? 32 : 52), c = e.type === "meal" ? css("--meal") : e.type === "bolus" ? css("--bolus") : css("--sugar");
+    const label = e.type === "bolus" ? `${e.insulin_U} U` : e.carbs_g ? `${Math.round(e.carbs_g)} g` : "";
+    el("line", { x1: x(t), x2: x(t), y1: PAD.t, y2: H - PAD.b, stroke: c, "stroke-width": 1, opacity: 0.35,
+                 "stroke-dasharray": "2 3" }, svg);
+    const mark = e.type === "bolus"
+      ? el("rect", { x: x(t) - 4, y: base - 4, width: 8, height: 8, rx: 2, fill: c }, svg)
+      : el("path", { d: `M${x(t)},${base - 6} l6,10 h-12 z`, fill: c }, svg);
+    const nearEnd = x(t) > W - PAD.r - 50;      // near the right edge: label on the left of the marker
+    el("text", { x: nearEnd ? x(t) - 9 : x(t) + 9, y: base + 4, "font-size": 10, fill: c,
+                 "text-anchor": nearEnd ? "end" : "start" }, svg).textContent = label;
+    const editable = e.type === "meal" || (e.type === "bolus" && e.meal_id);
+    mark.dataset.tip = `${hhmm(t)} · ${e.name || e.type} ${label}${editable ? " · click to open" : ""}`;
+    if (editable) {
+      // Bigger invisible target around the marker, easier to hit with a finger
+      const hit = el("rect", { x: x(t) - 14, y: base - 14, width: 28, height: 28, fill: "transparent", class: "clickable" }, svg);
+      hit.dataset.tip = mark.dataset.tip;
+      for (const target of [mark, hit]) {
+        target.classList.add("clickable");
+        target.addEventListener("click", () => { location.hash = `#edit/${e.id}`; });
+      }
+    }
+  }
+
+  // Tooltip: nearest reading to the pointer
+  const tip = document.getElementById("tip");
+  svg.onmousemove = ev => {
+    const r = svg.getBoundingClientRect(), mx = (ev.clientX - r.left) * W / r.width;
+    if (!pts.length || mx < PAD.l) { tip.style.display = "none"; return; }
+    const p = pts.reduce((a, b) => Math.abs(x(b.t) - mx) < Math.abs(x(a.t) - mx) ? b : a);
+    tip.textContent = ev.target.dataset.tip || `${hhmm(p.t)} · ${Math.round(p.g)} mg/dL`;
+    tip.style.display = "block";
+    tip.style.left = Math.min(r.width - 140, Math.max(0, x(p.t) * r.width / W - 40)) + 20 + "px";
+    tip.style.top = (y(p.g) * r.height / H - 34) + "px";
+  };
+  svg.onmouseleave = () => { tip.style.display = "none"; };
+
+  // 12-hour statistics
+  const g = pts.map(p => p.g);
+  if (g.length) {
+    document.getElementById("tir").textContent = Math.round(100 * g.filter(v => v >= 70 && v <= 180).length / g.length) + "%";
+    document.getElementById("mean").textContent = Math.round(g.reduce((a, b) => a + b, 0) / g.length);
+    document.getElementById("min").textContent = Math.round(Math.min(...g));
+    document.getElementById("max").textContent = Math.round(Math.max(...g));
+  }
+}
+
+function showCurrent(data) {
+  const c = data.current;
+  if (!c) return;
+  const v = document.getElementById("value");
+  v.textContent = Math.round(c.mgdl);
+  v.style.color = color(c.mgdl);
+  const arrow = document.getElementById("arrow");
+  arrow.textContent = "→";
+  arrow.style.color = color(c.mgdl);
+  arrow.style.transform = `rotate(${ARROWS[c.trend] ?? 0}deg)`;
+  document.getElementById("trend").textContent = c.trend_text;
+  const minutes = Math.round((Date.now() - new Date(c.t)) / 60e3);
+  document.getElementById("age").textContent =
+    minutes <= 1 ? `reading at ${hhmm(new Date(c.t))}, just now` : `reading at ${hhmm(new Date(c.t))}, ${minutes} min ago`;
+  document.title = `${Math.round(c.mgdl)} ${arrow.textContent} · GlucoGym Monitor`;
+  // Same value, smaller, on the meal page
+  const mv = document.getElementById("mini_value"), ma = document.getElementById("mini_arrow");
+  mv.textContent = `${Math.round(c.mgdl)} mg/dL`;
+  mv.style.color = ma.style.color = color(c.mgdl);
+  ma.textContent = "→";
+  ma.style.transform = arrow.style.transform;
+  document.getElementById("mini_age").textContent = `${c.trend_text} · ${minutes <= 1 ? "just now" : minutes + " min ago"}`;
+  return minutes;
+}
+
+async function refresh() {
+  const banner = document.getElementById("banner");
+  try {
+    const data = await (await fetch("/api/glucose", { cache: "no-store" })).json();
+    document.getElementById("source").textContent =
+      `${data.source === "demo" ? "demo data" : "LibreLinkUp"} · updated ${hhmm(new Date(data.fetched || Date.now()))}`;
+    const minutes = showCurrent(data);
+    lastData = data;
+    if (currentPage() === "monitor") draw(data);
+    checkAlarms(data, minutes);
+    const msgs = [];
+    if (data.error) msgs.push(`Connection problem: ${data.error}`);
+    if (minutes > 15) msgs.push(`No new reading for ${minutes} minutes: check the sensor and the phone.`);
+    banner.textContent = msgs.join(" ");
+    banner.style.display = msgs.length ? "block" : "none";
+  } catch (e) {
+    banner.textContent = "The monitor program is not running: start it with  python monitor.py";
+    banner.style.display = "block";
+  }
+}
+
+// ---------- Meal form ----------
+const $ = id => document.getElementById(id);
+const MACROS = ["carbs_g", "sugars_g", "protein_g", "fat_g", "fiber_g"];
+const post = async (url, body) => {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok || data.error) throw new Error(data.error || r.statusText);
+  return data;
+};
+const rows = (el, items) => { el.innerHTML = items.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join(""); };
+const units = v => `${(+v).toFixed(1)} U`;
+let lastAdvice = null;
+
+function mealInput() {
+  const m = { name: $("m_name").value, minutes_to_meal: +$("m_minutes").value || 0 };
+  for (const k of MACROS) m[k] = +$("m_" + k).value || 0;
+  return m;
+}
+
+async function loadSettings() {
+  const s = await (await fetch("/api/settings")).json();
+  if (s.carb_ratio) $("s_carb_ratio").value = s.carb_ratio;
+  if (s.isf) $("s_isf").value = s.isf;
+  if (s.target) $("s_target").value = s.target;
+  if (!s.carb_ratio || !s.isf) $("settings_box").open = true;
+}
+
+$("save_settings").onclick = async () => {
+  try {
+    await post("/api/settings", { carb_ratio: +$("s_carb_ratio").value, isf: +$("s_isf").value, target: +$("s_target").value });
+    $("s_msg").textContent = "saved";
+    setTimeout(() => $("s_msg").textContent = "", 2000);
+  } catch (e) { $("s_msg").textContent = e.message; }
+};
+
+$("calc").onclick = async () => {
+  const m = mealInput();
+  if (!m.carbs_g) { $("calc_msg").textContent = "Enter the carbohydrates of the meal."; return; }
+  $("calc").disabled = true; $("calc_msg").textContent = "calculating…";
+  try {
+    const a = lastAdvice = await post("/api/advice", m);
+    $("calc_msg").textContent = `glucose ${Math.round(a.glucose)} mg/dL, trend ${a.trend_mgdl_h > 0 ? "+" : ""}${a.trend_mgdl_h} mg/dL/h`;
+    const s = a.standard;
+    $("std_dose").innerHTML = `${s.dose_U.toFixed(1)} <small>U</small>`;
+    rows($("std_rows"), [
+      [`meal (${m.carbs_g} g / ${a.settings.carb_ratio} g per U)`, units(s.meal_U)],
+      [`correction (${Math.round(a.glucose)} → ${a.settings.target} mg/dL)`, (s.correction_U >= 0 ? "+" : "") + units(s.correction_U)],
+      ["insulin on board", "−" + units(s.iob_U)],
+      ["total, rounded down to 0.5 U", units(s.dose_U)],
+    ]);
+    $("std_note").textContent = s.fpu >= 1
+      ? `Fat and protein: ${s.fpu} FPU, a delayed rise like ~${s.fpu_carb_equiv_g} g of carbs in 3–5 hours (Warsaw method). Not included in the dose: check your glucose later.`
+      : "";
+    const g = a.agent;
+    if (g.error) {
+      $("ag_dose").innerHTML = "–"; rows($("ag_rows"), [["", g.error]]);
+    } else {
+      $("ag_dose").innerHTML = `${g.dose_U.toFixed(1)} <small>U now</small>`;
+      rows($("ag_rows"), [
+        ["agent request", units(g.requested_U)],
+        ["after the safety shield", units(g.dose_U)],
+        ["sugar suggested", g.sugar_g ? `${g.sugar_g} g` : "none"],
+        ["injections left (24 h)", g.injections_left],
+      ]);
+      if (g.outside_training) a.warnings.push(
+        `Your settings (ISF ${g.patient.isf}, ${g.patient.cr_mgdl_per_g} mg/dL per g of carbs) are outside the ` +
+        `virtual patients the agent was trained on (ISF ${g.patient.isf_range.join("–")}, ` +
+        `${g.patient.cr_range.join("–")} mg/dL per g): its dose is an extrapolation and is not reliable.`);
+    }
+    $("results").style.display = "grid";
+    $("log_box").style.display = "flex";
+    $("m_taken").value = s.dose_U;
+    $("warn").textContent = a.warnings.join(" ");
+    $("warn").style.display = a.warnings.length ? "block" : "none";
+  } catch (e) {
+    $("calc_msg").textContent = e.message;
+    if (/Settings/.test(e.message)) $("settings_box").open = true;
+  } finally { $("calc").disabled = false; }
+};
+
+$("log").onclick = async () => {
+  try {
+    const r = await post("/api/log", { ...mealInput(), insulin_U: +$("m_taken").value || 0,
+                                       glucose_mgdl: lastAdvice ? Math.round(lastAdvice.glucose) : "" });
+    $("log_msg").textContent = `saved (${r.meal_id})`;
+    $("log").disabled = true;
+    setTimeout(() => { $("log").disabled = false; $("log_msg").textContent = ""; }, 4000);
+    refresh();
+  } catch (e) { $("log_msg").textContent = e.message; }
+};
+
+loadSettings();
+
+// ---------- Meal page: open, edit and save one meal of the log ----------
+const MEAL_NAMES = ["breakfast", "lunch", "dinner", "snack"];
+let editing = null;
+
+const fmtNum = v => v === "" || v == null ? "" : +v;
+function derived() {
+  const v = k => +$("e_" + k).value || 0;
+  const insulin = [...document.querySelectorAll(".bolus-row input[data-field=insulin_U]")].reduce((a, i) => a + (+i.value || 0), 0);
+  const fpu = (4 * v("protein_g") + 9 * v("fat_g")) / 100;
+  rows($("e_derived"), [
+    ["energy", `${Math.round(4 * v("carbs_g") + 4 * v("protein_g") + 9 * v("fat_g"))} kcal`],
+    ["fat-protein units (Warsaw method)", `${fpu.toFixed(1)} FPU`],
+    ["insulin for this meal", units(insulin)],
+    ["grams of carbs per unit", insulin ? (v("carbs_g") / insulin).toFixed(1) + " g/U" : "–"],
+  ]);
+}
+
+async function openMeal(id) {
+  $("edit_msg").textContent = "";
+  $("edit_form").style.opacity = 0.4;
+  try {
+    const r = await fetch(`/api/meal?id=${id}`);
+    const data = await r.json();
+    if (!r.ok || data.error) throw new Error(data.error || r.statusText);
+    editing = data;
+    const m = data.meal;
+    if (+location.hash.split("/")[1] !== m.id) history.replaceState(null, "", `#edit/${m.id}`);   // opened from a bolus
+    $("edit_title").textContent = `${m.name || "Meal"} · ${m.timestamp}`;
+    $("e_timestamp").value = m.timestamp.replace(" ", "T");
+    const names = MEAL_NAMES.includes(m.name) || !m.name ? MEAL_NAMES : [...MEAL_NAMES, m.name];
+    $("e_name").innerHTML = names.map(n => `<option value="${n}">${n}</option>`).join("");
+    $("e_name").value = m.name || "lunch";
+    for (const k of MACROS) $("e_" + k).value = fmtNum(m[k]);
+    $("e_source").value = m.source === "estimate" ? "estimate" : "manual";
+    $("e_notes").value = m.notes || "";
+    $("e_boluses").innerHTML = data.boluses.length ? data.boluses.map((b, i) => `
+      <div class="bolus-row" data-i="${i}">
+        <span class="kind">${b.name || "bolus"}</span>
+        <label>Time<input type="datetime-local" data-field="timestamp" value="${b.timestamp.replace(" ", "T")}"></label>
+        <label>Insulin (U)<input type="number" min="0" max="50" step="0.5" data-field="insulin_U" value="${fmtNum(b.insulin_U)}"></label>
+      </div>`).join("") : `<p class="note">No insulin linked to this meal.</p>`;
+    derived();
+  } catch (e) {
+    editing = null;
+    $("edit_title").textContent = "Meal";
+    $("edit_msg").textContent = e.message;
+  } finally { $("edit_form").style.opacity = 1; }
+}
+
+function leaveEdit() {
+  editing = null;
+  if (inAppNavigation && history.length > 1) history.back(); else location.hash = "#monitor";
+}
+$("edit_back").onclick = $("edit_cancel").onclick = leaveEdit;
+$("page-edit").addEventListener("input", derived);
+
+$("edit_save").onclick = async () => {
+  if (!editing) return;
+  const meal = { id: editing.meal.id, rev: editing.meal.rev, timestamp: $("e_timestamp").value,
+                 name: $("e_name").value, source: $("e_source").value, notes: $("e_notes").value };
+  for (const k of MACROS) meal[k] = $("e_" + k).value;
+  const boluses = editing.boluses.map((b, i) => {
+    const row = document.querySelector(`.bolus-row[data-i="${i}"]`);
+    return { id: b.id, rev: b.rev, timestamp: row.querySelector("[data-field=timestamp]").value,
+             insulin_U: row.querySelector("[data-field=insulin_U]").value };
+  });
+  $("edit_save").disabled = true;
+  try {
+    await post("/api/meal", { meal, boluses });
+    $("edit_msg").textContent = "saved";
+    await refresh();
+    leaveEdit();
+  } catch (e) { $("edit_msg").textContent = e.message; }
+  finally { $("edit_save").disabled = false; }
+};
+
+// ---------- Alarms ----------
+const ALARM_KEYS = ["urgent_low", "low", "high", "falling_fast", "rising_fast", "signal_loss"];
+const URGENT = new Set(["urgent_low", "low", "falling_fast"]);
+const HISTORY_KEY = "glucogym_alarm_history";
+let alarmCfg = null, audio = null;
+const alarmState = {};
+
+const storage = {
+  get() { try { return JSON.parse(localStorage.getItem(HISTORY_KEY)) || []; } catch { return []; } },
+  set(v) { try { localStorage.setItem(HISTORY_KEY, JSON.stringify(v)); } catch {} },
+};
+
+function showAlarmCfg(a) {
+  alarmCfg = a;
+  for (const k of ALARM_KEYS) {
+    $(`a_${k}_on`).checked = a[k].on;
+    if ($(`a_${k}_value`)) $(`a_${k}_value`).value = a[k].value;
+  }
+  $("a_repeat_min").value = a.repeat_min;
+  $("a_sound").checked = a.sound;
+}
+async function loadAlarms() { showAlarmCfg(await (await fetch("/api/alarms")).json()); }
+
+$("save_alarms").onclick = async () => {
+  const req = { repeat_min: +$("a_repeat_min").value, sound: $("a_sound").checked };
+  for (const k of ALARM_KEYS) {
+    req[k] = { on: $(`a_${k}_on`).checked };
+    if ($(`a_${k}_value`)) req[k].value = +$(`a_${k}_value`).value;
+  }
+  try {
+    showAlarmCfg(await post("/api/alarms", req));
+    $("alarm_msg").textContent = "saved";
+    setTimeout(() => $("alarm_msg").textContent = "", 2000);
+    if (lastData) checkAlarms(lastData, Math.round((Date.now() - new Date(lastData.current?.t)) / 60e3));
+  } catch (e) { $("alarm_msg").textContent = e.message; }
+};
+
+// Browsers only play sound after the user has interacted with the page once
+function unlockAudio() {
+  if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch {} }
+  if (audio && audio.state === "suspended") audio.resume();
+  $("sound_hint").textContent = "plays while this page is open";
+}
+addEventListener("pointerdown", unlockAudio, { once: true });
+addEventListener("keydown", unlockAudio, { once: true });
+
+function beep(urgent) {
+  if (!audio || audio.state !== "running") return;
+  const n = urgent ? 6 : 3;
+  for (let i = 0; i < n; i++) {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * 0.35;
+    o.frequency.value = urgent ? 1040 : 880;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.3, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+    o.connect(g).connect(audio.destination);
+    o.start(t); o.stop(t + 0.3);
+  }
+}
+
+function notifyState() {
+  const ok = "Notification" in window && window.isSecureContext;
+  $("notify_btn").disabled = !ok || Notification.permission !== "default";
+  $("notify_btn").textContent = !ok ? "Notifications not available here"
+    : Notification.permission === "granted" ? "Notifications on"
+    : Notification.permission === "denied" ? "Notifications blocked in the browser" : "Enable notifications";
+}
+$("notify_btn").onclick = async () => { await Notification.requestPermission(); notifyState(); };
+
+let shownAlarm = null;
+function fire(key, title, text, value) {
+  const urgent = URGENT.has(key);
+  const history = storage.get();
+  history.unshift({ t: new Date().toISOString(), key, title, text, value });
+  storage.set(history.slice(0, 50));
+  showHistory();
+  shownAlarm = key;
+  $("alarm").className = "alarm show" + (urgent ? "" : " warn");
+  $("alarm_title").textContent = title;
+  $("alarm_text").textContent = text;
+  if (!alarmCfg || alarmCfg.sound) beep(urgent);
+  if (navigator.vibrate) navigator.vibrate(urgent ? [400, 200, 400, 200, 400] : [300, 150, 300]);
+  if ("Notification" in window && Notification.permission === "granted") {
+    const n = new Notification(title, { body: text, tag: key, requireInteraction: urgent });
+    n.onclick = () => { window.focus(); n.close(); };
+  }
+}
+$("alarm_ok").onclick = () => { $("alarm").className = "alarm"; };
+$("alarm_snooze").onclick = () => {
+  if (shownAlarm) (alarmState[shownAlarm] ||= {}).snoozeUntil = Date.now() + 30 * 60e3;
+  $("alarm").className = "alarm";
+};
+$("test_alarm").onclick = () => { unlockAudio(); fire("test", "Test alarm", "This is how an alarm looks and sounds.", null); };
+
+function checkAlarms(data, minutes) {
+  if (!alarmCfg || !data.current) return;
+  const a = alarmCfg, g = Math.round(data.current.mgdl), trend = data.current.trend;
+  const fresh = !(minutes > a.signal_loss.value);           // glucose alarms only on a recent reading
+  const conditions = {
+    urgent_low: fresh && a.urgent_low.on && g < a.urgent_low.value && ["Urgent low", `Glucose ${g} mg/dL: take sugar now.`],
+    low: fresh && a.low.on && g < a.low.value && !(a.urgent_low.on && g < a.urgent_low.value)
+         && ["Low glucose", `Glucose ${g} mg/dL, below ${a.low.value}.`],
+    high: fresh && a.high.on && g > a.high.value && ["High glucose", `Glucose ${g} mg/dL, above ${a.high.value}.`],
+    falling_fast: fresh && a.falling_fast.on && trend === 1 && ["Falling fast", `Glucose ${g} mg/dL and falling more than 2 mg/dL per minute.`],
+    rising_fast: fresh && a.rising_fast.on && trend === 5 && ["Rising fast", `Glucose ${g} mg/dL and rising more than 2 mg/dL per minute.`],
+    signal_loss: a.signal_loss.on && minutes >= a.signal_loss.value && ["No new readings", `The last reading is ${minutes} minutes old: check the sensor and the phone.`],
+  };
+  const now = Date.now(), active = [];
+  for (const k of ALARM_KEYS) {
+    const st = alarmState[k] ||= {};
+    const c = conditions[k];
+    if (!c) { st.active = false; if (shownAlarm === k) $("alarm").className = "alarm"; continue; }
+    active.push(c[0]);
+    if (st.snoozeUntil > now) continue;
+    if (!st.active || now - st.lastFired >= a.repeat_min * 60e3) {
+      fire(k, c[0], c[1], g);
+      st.active = true; st.lastFired = now;
+    }
+  }
+  $("alarm_status").textContent = active.length ? `Active now: ${active.join(", ")}.` : "No active alarms.";
+  $("alarm_status").classList.toggle("on", active.length > 0);
+  $("alarm_dot").classList.toggle("on", active.length > 0);
+}
+
+function showHistory() {
+  const h = storage.get();
+  $("history_list").innerHTML = h.length
+    ? h.slice(0, 30).map(e => {
+        const t = new Date(e.t);
+        return `<div><span>${t.toLocaleDateString([], { day: "2-digit", month: "2-digit" })} ${hhmm(t)} · ${e.title}</span><b>${e.value ?? ""}${e.value ? " mg/dL" : ""}</b></div>`;
+      }).join("")
+    : `<p class="note">No alarms yet.</p>`;
+}
+$("clear_history").onclick = () => { storage.set([]); showHistory(); };
+
+notifyState();
+showHistory();
+loadAlarms().then(() => lastData && checkAlarms(lastData, Math.round((Date.now() - new Date(lastData.current?.t)) / 60e3)));
+
+refresh();
+setInterval(refresh, 60e3);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", refresh);
+let resizeTimer;
+addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => lastData && currentPage() === "monitor" && draw(lastData), 200); });
+showPage();
+</script>
+</body>
+</html>

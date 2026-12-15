@@ -2,8 +2,9 @@
 Loading and analysis of the LibreView CSV export (FreeStyle Libre 3).
 
 Usage:
+    python load_libre.py                      (reads data/glucose_storic.csv)
     python load_libre.py data/my_export.csv
-    python load_libre.py data/my_export.csv --out results/libre --show
+    python load_libre.py --out results/libre --show
 
 Produces:
     - clinical statistics (Time in Range, mean, variability, GMI)
@@ -33,6 +34,8 @@ COL_SCAN = 5
 COL_RAPID_INSULIN = 7
 COL_CARBS = 9
 COL_LONG_INSULIN = 12
+GLUCOSE_FILE = "data/glucose_storic.csv"   # LibreView export used by default by every script
+SCAN_MIN_DISTANCE = 3          # minutes: closer scans duplicate a historic value
 
 DATE_FORMATS = [
     "%d-%m-%Y %H:%M", "%m-%d-%Y %H:%M", "%Y-%m-%d %H:%M",
@@ -98,7 +101,7 @@ def parse_timestamps(series, dayfirst=None):
     return pd.to_datetime(s, format=best_fmt, errors="coerce")
 
 
-def load_libre(path, dayfirst=None):
+def load_libre(path, dayfirst=None, include_scans=True):
     raw = read_raw(path)
     cols = raw.columns
     print(f"Columns used: timestamp='{cols[COL_TIMESTAMP]}', type='{cols[COL_RECORD_TYPE]}', "
@@ -120,13 +123,33 @@ def load_libre(path, dayfirst=None):
         df[["historic", "scan"]] *= MMOL_TO_MGDL
         print("Unit detected: mmol/L (converted to mg/dL)")
 
-    # Historic glucose (Record Type 0), one value every 5 minutes on the Libre 3
+    # Historic glucose (Record Type 0): one value every 5 minutes from the Libre 3 app,
+    # every 15 minutes from the LibreLink app
     glucose = (df[df["record_type"] == 0][["timestamp", "historic"]]
                .rename(columns={"historic": "glucose"})
                .dropna()
                .drop_duplicates("timestamp")
                .sort_values("timestamp")
                .set_index("timestamp")["glucose"])
+
+    # Scans (Record Type 1) fill the 15-minute history: a scan is kept only when no historic
+    # value is within SCAN_MIN_DISTANCE minutes, so the 5-minute Libre 3 periods stay unchanged
+    if include_scans:
+        scans = (df[df["record_type"] == 1][["timestamp", "scan"]]
+                 .dropna()
+                 .drop_duplicates("timestamp")
+                 .sort_values("timestamp"))
+        if len(scans) and len(glucose):
+            hist_t = glucose.index.values
+            pos = np.searchsorted(hist_t, scans["timestamp"].values)
+            before = hist_t[np.clip(pos - 1, 0, len(hist_t) - 1)]
+            after = hist_t[np.clip(pos, 0, len(hist_t) - 1)]
+            gap = np.minimum(np.abs(scans["timestamp"].values - before), np.abs(after - scans["timestamp"].values))
+            far = gap >= np.timedelta64(SCAN_MIN_DISTANCE, "m")
+            extra = scans[far].set_index("timestamp")["scan"].rename("glucose")
+            glucose = pd.concat([glucose, extra]).sort_index()
+            glucose = glucose[~glucose.index.duplicated()]
+            print(f"Scans added where the history is every 15 minutes: {far.sum()}")
 
     # Events logged in the app (insulin and carbohydrates)
     events = (df[["timestamp", "rapid_insulin", "long_insulin", "carbs"]]
@@ -366,7 +389,7 @@ def plot_all(glucose, events, out_dir, show):
 
 def main():
     parser = argparse.ArgumentParser(description="Analysis of the LibreView CSV export")
-    parser.add_argument("csv", help="CSV file exported from LibreView")
+    parser.add_argument("csv", nargs="?", default=GLUCOSE_FILE, help=f"CSV file exported from LibreView (default {GLUCOSE_FILE})")
     parser.add_argument("--out", default="results/libre", help="output folder for plots and clean CSVs")
     parser.add_argument("--show", action="store_true", help="show the plots as well as saving them")
     order = parser.add_mutually_exclusive_group()
