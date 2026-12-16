@@ -5,6 +5,7 @@
 # Folders with personal data and analysis results
 data/
 results/
+models/
 
 # All CSV files, except the project ones (needed for the IRL part)
 *.csv
