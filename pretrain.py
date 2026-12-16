@@ -17,14 +17,17 @@ Usage:
     python pretrain.py --seeds 5 --epochs 30 --out models/pretrain
 """
 
+# On Windows torch must be imported before numpy and pandas: their bundled C++ runtime DLLs,
+# loaded first, can be older than the one torch needs (error WinError 1114 on c10.dll)
+import torch
+from torch import nn
+
 import argparse
 import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import torch
-from torch import nn
 
 from env import DT
 from load_libre import GLUCOSE_FILE, load_libre
