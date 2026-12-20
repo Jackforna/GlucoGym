@@ -10,6 +10,8 @@ pre-trained version and only learns from the logged events what they add.
 Training uses only the windows inside complete days (note "complete day" in the log).
 A complete day also covers the night after it, until NIGHT_END_H of the next morning,
 because the night corrections are part of the day they follow.
+The hours after a "dose issue" note (insulin dose not fully delivered or absorbed) are left out:
+there the logged insulin is not the insulin that acted, and the model would learn a wrong effect.
 
 The last days are kept for validation, and the result is compared with:
     - "no change": glucose stays at the last value
@@ -41,6 +43,7 @@ from pretrain import FEATURES as SENSOR_FEATURES, GlucoseLSTM, HISTORY_H, HORIZO
 
 NIGHT_END_H = 8             # a complete day includes the night after it, until 8:00
 ILLNESS_HOURS = 10          # an "illness" note covers the following hours
+DOSE_ISSUE_HOURS = 6        # a "dose issue" note excludes the following hours (insulin duration in env.py)
 
 # Event inputs and the scale that brings them to values around 0-1
 EVENT_FEATURES = {
@@ -78,6 +81,13 @@ def event_table(glucose, ev):
     # Usable rows: complete day, or the night after a complete day
     day = df.index.normalize()
     usable = day.isin(complete) | ((day - pd.Timedelta(days=1)).isin(complete) & (df.index.hour < NIGHT_END_H))
+    # Dose issues: the logged dose did not act as logged, so these hours are not used.
+    # A window is kept only if all its steps are usable, so every window that sees this period is dropped
+    issues = ev.loc[(ev["type"] == "note") & (ev["name"] == "dose issue"), "timestamp"]
+    for t in issues:
+        usable &= ~((df.index >= t) & (df.index < t + pd.Timedelta(hours=DOSE_ISSUE_HOURS)))
+    if len(issues):
+        print(f"Dose issues: {len(issues)}, {DOSE_ISSUE_HOURS} h left out after each")
     df["usable"] = usable
     return df, complete
 

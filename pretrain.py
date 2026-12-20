@@ -107,7 +107,7 @@ def errors(pred_change, true_change):
     return out
 
 
-def train_one(seed, x_tr, y_tr, x_va, y_va, epochs, batch, lr, device, patience=5):
+def train_one(seed, x_tr, y_tr, x_va, y_va, epochs, batch, lr, device, patience=10):
     torch.manual_seed(seed)
     np.random.seed(seed)
     model = GlucoseLSTM().to(device)
