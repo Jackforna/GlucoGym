@@ -10,6 +10,9 @@ Two independent suggestions, shown side by side:
        env.py (sensor, trend, insulin on board, carbs on board, announced meal...) and its dose goes
        through the safety shield of the environment.
 
+A third block comes from forecast.py: three dosing scenarios, each one searched for with the
+forecast rather than obtained by multiplying the standard dose.
+
 Research tool only. The agent was trained on simulated patients and has never been validated on real
 data: its suggestion is shown for comparison, not as a treatment decision.
 """
@@ -138,7 +141,7 @@ def agent_advice(meal, bg, trend, boluses, meals, now, s, minutes_to_meal=0):
                         "isf_range": env.ISF_range, "cr_range": env.CR_range}}
 
 
-def advice(meal, current, points, events, minutes_to_meal=0):
+def advice(meal, current, points, events, minutes_to_meal=0, exercise_soon=False):
     s = load_settings()
     if not all(k in s for k in ("carb_ratio", "isf", "target")):
         return {"error": "Set carb ratio, ISF and target first (Settings)."}
@@ -173,6 +176,15 @@ def advice(meal, current, points, events, minutes_to_meal=0):
         std["dose_U"] = 0.0
     out = {"glucose": bg, "trend_mgdl_h": round(trend), "reading_age_min": round(age),
            "standard": std, "warnings": warnings, "settings": s}
+
+    # Three dosing scenarios with the forecast each one leads to (forecast.py)
+    try:
+        import forecast
+        state = forecast.build_state(bg, trend, boluses, meals, s, exercise_soon, env)
+        out["scenarios"] = forecast.scenarios(state, meal, s, env)
+        out["no_action"] = forecast.curve(state)
+    except Exception as e:
+        out["scenarios"] = {"error": f"Forecast not available: {e}"}
     try:
         out["agent"] = agent_advice(meal, bg, trend, boluses, meals, now, s, minutes_to_meal)
     except Exception as e:                                   # e.g. stable_baselines3 not installed

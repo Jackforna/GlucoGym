@@ -37,7 +37,8 @@ def make_env(args, seed=0):
     def build():
         if args.baseline:
             # Same patient as the learned model, so that the two agents are comparable
-            env = Gluco_env(episode_days=7, reward_type=args.reward, randomize_patient=args.randomize)
+            env = Gluco_env(episode_days=7, reward_type=args.reward, randomize_patient=args.randomize,
+                            exercise=args.exercise)
             isf, cr = patient_parameters(args)
             env.ISF, env.CR_factor = isf, cr
             if args.randomize:
@@ -65,14 +66,20 @@ def patient_parameters(args):
 
 def evaluate(agent, args, steps):
     """The same agent in the learned model and in the simulator of env.py."""
-    learned = LSTMGlucoEnv(models_dir=args.models, libre_csv=args.libre_csv, events=args.events,
-                           rollout_hours=args.rollout_hours, uncertainty_lambda=0.0,
-                           reward_type=args.reward)
-    learned.reset(seed=123)
-    show("learned model", rollout(learned, lambda o: agent.predict(o, deterministic=True)[0], steps))
+    isf, cr = patient_parameters(args)
+    if not args.exercise:
+        # The learned model is trained on the log, which has no training sessions and two fewer
+        # observations, so an agent that expects them cannot be run inside it
+        learned = LSTMGlucoEnv(models_dir=args.models, libre_csv=args.libre_csv, events=args.events,
+                               rollout_hours=args.rollout_hours, uncertainty_lambda=0.0,
+                               reward_type=args.reward)
+        learned.reset(seed=123)
+        isf, cr = learned.ISF, learned.CR_factor
+        show("learned model", rollout(learned, lambda o: agent.predict(o, deterministic=True)[0], steps))
 
-    sim = Gluco_env(episode_days=7, reward_type=args.reward, randomize_patient=False)
-    sim.ISF, sim.CR_factor = learned.ISF, learned.CR_factor
+    sim = Gluco_env(episode_days=7, reward_type=args.reward, randomize_patient=False,
+                    exercise=args.exercise)
+    sim.ISF, sim.CR_factor = isf, cr
     sim.reset(seed=123)
     show("simulator env.py", rollout(sim, lambda o: agent.predict(o, deterministic=True)[0], steps))
 
@@ -95,7 +102,13 @@ def main():
                         help="with --baseline: a different virtual patient at every episode, "
                              "around the parameters fitted to the data")
     parser.add_argument("--eval-days", type=float, default=30)
+    parser.add_argument("--exercise", action="store_true",
+                        help="env.py with training sessions (two more observations: agents trained "
+                             "without it cannot be loaded)")
     args = parser.parse_args()
+    if args.exercise and not args.baseline:
+        raise SystemExit("--exercise needs --baseline: the learned model is trained on the log, "
+                         "which contains no training sessions.")
     if args.libre_csv is None:
         from load_libre import GLUCOSE_FILE
         args.libre_csv = GLUCOSE_FILE
@@ -128,7 +141,8 @@ def main():
 
     print(f"\n--- {args.eval_days:g} simulated days ---")
     evaluate(model, args, steps_eval)
-    print("\nThe second line is the real test: the agent has never seen that environment.")
+    if not args.exercise:
+        print("\nThe second line is the real test: the agent has never seen that environment.")
 
 
 if __name__ == "__main__":

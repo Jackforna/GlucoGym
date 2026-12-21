@@ -4,6 +4,13 @@ Local glucose monitor: reads the current glucose from LibreLinkUp and shows it i
 The page also has a meal form: it suggests a bolus with the standard bolus calculator and, for
 comparison, with the GlucoGym PPO agent (see bolus.py), and can save the meal to data/events.csv.
 
+On top of that it forecasts (see forecast.py). Every reading is turned into two to three hours of
+predicted glucose, drawn dashed to the right of "now" on the chart. The meal form uses it to show
+three ways of dosing the same meal, each with the peak and the low it is predicted to lead to. And
+the page speaks first: when the forecast says glucose is going to fall below 75 or climb over 200,
+a banner suggests the sugar or the insulin before it happens, which the threshold alarms cannot do
+because by the time they fire it is already too late to act in time.
+
 Usage:
     python monitor.py            # real data from LibreLinkUp, open http://localhost:8000
     python monitor.py --demo     # simulated data, to try the page without an account
@@ -374,7 +381,8 @@ def make_handler(monitor):
                     data = monitor.get()
                     since = datetime.now().astimezone() - timedelta(hours=24)
                     self._json(bolus.advice(req, data.get("current"), data.get("points", []),
-                                            read_events(since), int(req.get("minutes_to_meal") or 0)))
+                                            read_events(since), int(req.get("minutes_to_meal") or 0),
+                                            bool(req.get("exercise_soon"))))
                 elif self.path == "/api/settings":
                     self._json(bolus.save_settings(req))
                 elif self.path == "/api/log":
@@ -405,7 +413,19 @@ def make_handler(monitor):
                     self._json({"error": str(e)}, 400)
                 return
             if self.path == "/api/glucose":
-                body, ctype = json.dumps(monitor.get()).encode(), "application/json"
+                data = monitor.get()
+                # The forecast of doing nothing, and the advice that follows from it: computed at
+                # every poll so the page can warn before glucose crosses a threshold, not after
+                try:
+                    import forecast
+                    since = datetime.now().astimezone() - timedelta(hours=24)
+                    watch = forecast.watch(data.get("current"), data.get("points", []),
+                                           read_events(since), bolus.load_settings())
+                    if watch:
+                        data = {**data, "watch": watch}
+                except Exception as e:
+                    data = {**data, "watch": {"error": str(e)}}
+                body, ctype = json.dumps(data).encode(), "application/json"
             elif self.path in ("/", "/index.html"):
                 with open(PAGE, "rb") as f:
                     body, ctype = f.read(), "text/html; charset=utf-8"

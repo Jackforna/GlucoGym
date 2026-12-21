@@ -30,7 +30,7 @@ class Gluco_env(gym.Env):
     def __init__(self, randomize_patient=True, episode_days=7, decision_minutes=None,
                  meal_events=True, reward_type="shaped", safety_shield=True,
                  therapy="pen", max_injections_per_day=6, min_dose=None, max_dose=20.0,
-                 announce_max_minutes=30, predictive_carbs=False):
+                 announce_max_minutes=30, predictive_carbs=False, exercise=False):
         super(Gluco_env, self).__init__()
 
         # If True, a different virtual patient is sampled at every reset
@@ -117,7 +117,14 @@ class Gluco_env(gym.Env):
         # 12: Patient CR (normalized)
         # 13: Pens: injections still available in the last 24 hours (fraction of the maximum)
         #     Pump: current temporary basal (1 = double the normal rate)
-        self.observation_space = spaces.Box(low=-5.0, high=5.0, shape=(14,), dtype=np.float32)
+        # With exercise=True, two more, because a person knows they are about to train and knows
+        # they trained this afternoon:
+        # 14: Training: 0 normally, rising towards 1 as an announced session approaches, 1 during it
+        # 15: Sensitivity still raised by the training that is over (0 = none, 1 = the full effect)
+        self.exercise = exercise
+        self.sessions = []            # filled at reset when exercise is on
+        n_obs = 16 if exercise else 14
+        self.observation_space = spaces.Box(low=-5.0, high=5.0, shape=(n_obs,), dtype=np.float32)
 
         # --- VIRTUAL PATIENT PARAMETERS ---
         # ISF: 1 U lowers glucose by 40 mg/dL
@@ -152,6 +159,29 @@ class Gluco_env(gym.Env):
         self.fat_resistance_minutes = 240.0  # characteristic duration of the fat effect on sensitivity
         self.carb_count_error = 0.20    # relative error of the patient's carb counting
         self.fpu_count_error = 0.30     # relative error of the patient's fat and protein estimate
+
+        # --- EXERCISE ---
+        # How often, when and for how long: measured on 96 sessions of this patient's watch over
+        # 164 days (load_garmin.py). 4.1 sessions a week, 58% of them resistance work, median start
+        # 17:40, strength sessions around 77 minutes and cardio around 38.
+        self.exercise_per_week = 4.1
+        self.exercise_resistance_share = 0.58
+        self.exercise_window = (12 * 60, 22 * 60)   # 10th-90th percentile of the real start times
+        self.exercise_minutes = {'resistance': (64.0, 96.0), 'aerobic': (23.0, 70.0)}
+        self.exercise_announce_minutes = 30         # the patient knows in advance, as for meals
+        # What it does to glucose. These are NOT fitted to this patient: a few weeks of log hold too
+        # few sessions for that, so they come from the clinical literature on type 1 diabetes.
+        #   - aerobic work burns glucose while it lasts: a drop of the order of 1 mg/dL per minute,
+        #     the more so the more insulin is on board;
+        #   - resistance and interval work often RAISE glucose during the session (adrenaline and
+        #     cortisol release glucose from the liver faster than the muscle takes it up);
+        #   - both raise insulin sensitivity for hours afterwards, which is what causes the
+        #     late hypoglycaemia, typically in the evening or during the night after training.
+        self.exercise_uptake = {'aerobic': 1.1, 'resistance': -0.25}   # mg/dL per minute, during it
+        self.exercise_uptake_iob = 0.25             # extra uptake per unit of insulin on board
+        self.exercise_isf_boost = {'aerobic': 0.30, 'resistance': 0.20}  # sensitivity while it lasts
+        self.exercise_after_tau = 300.0             # minutes: half-life of the effect once it is over
+        self.exercise_after_max = 480.0             # after this long the session no longer counts
 
         # Absorption curves (minutes to peak)
         self.theta_sugar = 15.0         # simple sugars of the meal
@@ -212,6 +242,8 @@ class Gluco_env(gym.Env):
         self.drift = self.days[0]['drift']
 
         self.meals = self._generate_meals(n_days)
+        self.sessions = self._generate_exercise(n_days) if self.exercise else []
+        self.next_session_idx = 0
         self.next_interval = self._sample_interval()
         return self._get_obs(), {}
 
@@ -287,6 +319,70 @@ class Gluco_env(gym.Env):
             ("fat and protein", fpu * self.fpu_carb_equiv, self.theta_fpu, 'fpu'),
         ]
 
+    def _generate_exercise(self, n_days):
+        """
+        The training sessions of the episode, in minutes from the start of day 0.
+
+        Same shape as _generate_meals: on each day a session happens with the real frequency, and
+        its kind, start and length are drawn from the distribution measured on the watch.
+        """
+        rng = self.np_random
+        sessions = []
+        for day in range(n_days):
+            if rng.random() >= self.exercise_per_week / 7.0:
+                continue
+            kind = 'resistance' if rng.random() < self.exercise_resistance_share else 'aerobic'
+            lo, hi = self.exercise_minutes[kind]
+            start, end = self.exercise_window
+            sessions.append(dict(
+                kind=kind,
+                time=day * MINUTES_PER_DAY + int(rng.integers(start // DT, end // DT)) * DT,
+                minutes=float(np.clip(rng.normal((lo + hi) / 2, (hi - lo) / 2.6), 10, 180)),
+                started=False, done=False))
+        for s in sessions:
+            # The patient knows it is coming, as for meals: it is what makes a pre-emptive snack
+            # or a smaller meal bolus possible
+            s['announce'] = s['time'] - int(rng.integers(0, self.exercise_announce_minutes // DT + 1)) * DT
+        return sorted(sessions, key=lambda s: s['time'])
+
+    def _exercise_now(self):
+        """The session going on right now, or None."""
+        now = self._now()
+        for s in self.sessions:
+            if s['time'] <= now < s['time'] + s['minutes']:
+                return s
+        return None
+
+    def _exercise_isf_mult(self):
+        """
+        Sensitivity multiplier from training: full while a session lasts, then fading away.
+
+        The fading part is the one that matters clinically: hours after the session the same bolus
+        lowers glucose more than usual, which is where the late hypoglycaemia comes from.
+        """
+        if not self.exercise:
+            return 1.0
+        now = self._now()
+        mult = 1.0
+        for s in self.sessions:
+            if s['time'] > now:
+                break
+            over = now - (s['time'] + s['minutes'])
+            boost = self.exercise_isf_boost[s['kind']]
+            if over < 0:
+                mult += boost                                     # the session is going on
+            elif over < self.exercise_after_max:
+                mult += boost * float(np.exp(-over / self.exercise_after_tau))
+        return mult
+
+    def _exercise_uptake(self):
+        """mg/dL taken up by the muscle in this 5-minute step, 0 outside a session."""
+        s = self._exercise_now()
+        if s is None:
+            return 0.0
+        per_minute = self.exercise_uptake[s['kind']] + self.exercise_uptake_iob * self._iob()
+        return per_minute * DT
+
     def fat_isf_reduction(self, fat_load):
         # Reduction of insulin sensitivity due to recent fat (0.1 = -10%)
         return min(self.fat_resistance_max, self.fat_resistance * fat_load)
@@ -319,9 +415,9 @@ class Gluco_env(gym.Env):
         while self.next_meal_idx < len(self.meals) and self.meals[self.next_meal_idx]['started']:
             self.next_meal_idx += 1
 
-        # Insulin sensitivity: changes every day and drops after fatty meals
+        # Insulin sensitivity: changes every day, drops after fatty meals, rises with training
         fat_load = sum(f['grams'] * np.exp(-f['age'] / self.fat_resistance_minutes) for f in self.recent_fat)
-        isf_eff = self.ISF * day['isf_mult'] * (1 - self.fat_isf_reduction(fat_load))
+        isf_eff = self.ISF * day['isf_mult'] * (1 - self.fat_isf_reduction(fat_load)) * self._exercise_isf_mult()
 
         # Pump: a basal different from normal is equivalent to extra (or less) insulin every 5 minutes
         if not self.pen_mode and self.basal_pct != 1.0:
@@ -354,7 +450,12 @@ class Gluco_env(gym.Env):
         target = day['drift'] + (day['dawn'] if 3 <= self._hour() < 7 else 0.0)
         self.drift += self.drift_reversion * (target - self.drift) + self.np_random.normal(0, self.drift_noise_sd)
 
-        self.gluco_level = float(np.clip(self.gluco_level + rise - drop + self.drift * DT / 60, 0, 600))
+        # Glucose burnt by the muscle while a session lasts (0 outside one, negative for the
+        # resistance work that raises glucose instead)
+        uptake = self._exercise_uptake()
+
+        self.gluco_level = float(np.clip(
+            self.gluco_level + rise - drop - uptake + self.drift * DT / 60, 0, 600))
 
         # Sensor: true glucose plus time-correlated noise, values between 40 and 400 like the Libre
         self.sensor_error = (self.sensor_noise_corr * self.sensor_error
@@ -600,6 +701,17 @@ class Gluco_env(gym.Env):
             (self.CR_factor - 2.3) / 1.0,
             self._injections_left() / self.max_injections_per_day if self.pen_mode else self.basal_pct / 2,
         ], dtype=np.float32)
+        if self.exercise:
+            session = self._exercise_now()
+            if session is not None:
+                coming = 1.0
+            else:
+                ahead = [s for s in self.sessions if s['announce'] <= now < s['time']]
+                coming = 1.0 - (ahead[0]['time'] - now) / max(self.exercise_announce_minutes, 1) if ahead else 0.0
+            # The leftover sensitivity of a session that is over, as a fraction of the full effect
+            after = (self._exercise_isf_mult() - 1.0) / max(self.exercise_isf_boost.values())
+            obs = np.append(obs, np.array([coming, 0.0 if session is not None else after],
+                                          dtype=np.float32))
         # Clipping to always stay inside the observation_space
         return np.clip(obs, self.observation_space.low, self.observation_space.high)
 

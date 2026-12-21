@@ -53,6 +53,23 @@
   .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
   .stat span { color: var(--muted); font-size: 12px; }
   .chart { position: relative; }
+  .advice { display: none; margin: 0 0 12px; padding: 12px 14px; border-radius: 12px;
+            background: var(--card); border: 1px solid var(--line); gap: 10px;
+            align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .advice.show { display: flex; }
+  .advice.sugar { border-color: var(--low); }
+  .advice b { display: block; margin-bottom: 2px; }
+  .advice-actions { display: flex; gap: 8px; }
+  .scenarios { margin-top: 18px; }
+  .scn-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+  .scn { padding: 12px; border-radius: 12px; border: 1px solid var(--grid); background: var(--card); }
+  .scn.best { border-color: var(--line); box-shadow: 0 0 0 1px var(--line) inset; }
+  .scn h4 { margin: 0 0 2px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .scn .u { font-size: 1.4rem; font-weight: 700; }
+  .scn .d { color: var(--muted); font-size: .82rem; margin-bottom: 8px; }
+  .scn .peak { display: flex; gap: 14px; font-size: .9rem; }
+  .scn .w { color: var(--low); font-size: .82rem; margin-top: 6px; }
+  .scn .pick { font-size: .75rem; color: var(--line); text-transform: uppercase; letter-spacing: .04em; }
   svg { width: 100%; height: auto; display: block; }
   .tip { position: absolute; pointer-events: none; background: var(--text); color: var(--bg);
          font-size: 12px; padding: 4px 8px; border-radius: 6px; white-space: nowrap; display: none; }
@@ -167,6 +184,13 @@
     </nav>
   </header>
   <div class="banner" id="banner"></div>
+  <div class="advice" id="advice">
+    <div><b id="advice_title"></b><span id="advice_text"></span></div>
+    <div class="advice-actions">
+      <button class="secondary" id="advice_snooze">Not now</button>
+      <button class="secondary" id="advice_ok">Done</button>
+    </div>
+  </div>
   <div class="alarm" id="alarm" role="alertdialog" aria-live="assertive">
     <div><b id="alarm_title"></b><span id="alarm_text"></span></div>
     <div class="alarm-actions">
@@ -246,6 +270,15 @@
         <div class="rows" id="ag_rows"></div>
         <div class="note">Trained on simulated patients, never validated on real data: for comparison only.</div>
       </div>
+    </div>
+
+    <div class="scenarios" id="scn_box" style="display:none">
+      <h3>Three ways to dose it</h3>
+      <p class="note">Each one is worked out with the forecast, not by multiplying the dose: the
+        prudent one is the largest dose that is not predicted to go below 85 mg/dL, the pre-bolus is
+        the same dose with the meal a quarter of an hour later. The marked one has the lowest
+        predicted peak among those that stay above 70.</p>
+      <div class="scn-grid" id="scn_grid"></div>
     </div>
 
     <div class="actions" id="log_box" style="display:none">
@@ -379,7 +412,11 @@ function draw(data) {
   H = W < 600 ? 320 : 380;
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   const step = W < 600 ? 4 : 2;      // hours between time labels
-  const end = new Date(), start = new Date(end - HOURS * 3600e3);
+  // The forecast lives to the right of "now": the axis is stretched to make room for it
+  const fc = (data.watch && data.watch.forecast) || null;
+  const ahead = fc ? Math.min(fc[fc.length - 1].min, 180) * 60e3 : 0;
+  const now = new Date();
+  const end = new Date(+now + ahead), start = new Date(+now - HOURS * 3600e3);
   const x = t => PAD.l + (t - start) / (end - start) * (W - PAD.l - PAD.r);
   const y = g => PAD.t + (1 - Math.min(g, YMAX) / YMAX) * (H - PAD.t - PAD.b);
 
@@ -459,8 +496,19 @@ function draw(data) {
   };
   svg.onmouseleave = () => { tip.style.display = "none"; };
 
+  // The forecast: a dashed line from the current value, and a mark at "now"
+  if (fc && fc.length > 1) {
+    const path = fc.map(p => `${x(new Date(+now + p.min * 60e3))},${y(p.mgdl)}`).join(" ");
+    el("polyline", { points: path, fill: "none", stroke: css("--line"), "stroke-width": 2,
+                     "stroke-dasharray": "5 4", opacity: 0.85 }, svg);
+    el("line", { x1: x(now), x2: x(now), y1: PAD.t, y2: H - PAD.b, stroke: css("--muted"),
+                 "stroke-width": 1, "stroke-dasharray": "2 3", opacity: 0.6 }, svg);
+    el("text", { x: x(now) + 4, y: PAD.t + 12, "font-size": 11, fill: css("--muted") }, svg)
+      .textContent = "forecast";
+  }
+
   // 12-hour statistics
-  const g = pts.map(p => p.g);
+  const g = pts.filter(p => p.t <= now).map(p => p.g);
   if (g.length) {
     document.getElementById("tir").textContent = Math.round(100 * g.filter(v => v >= 70 && v <= 180).length / g.length) + "%";
     document.getElementById("mean").textContent = Math.round(g.reduce((a, b) => a + b, 0) / g.length);
@@ -504,6 +552,7 @@ async function refresh() {
     lastData = data;
     if (currentPage() === "monitor") draw(data);
     checkAlarms(data, minutes);
+    checkAdvice(data);
     const msgs = [];
     if (data.error) msgs.push(`Connection problem: ${data.error}`);
     if (minutes > 15) msgs.push(`No new reading for ${minutes} minutes: check the sensor and the phone.`);
@@ -584,6 +633,7 @@ $("calc").onclick = async () => {
         `virtual patients the agent was trained on (ISF ${g.patient.isf_range.join("–")}, ` +
         `${g.patient.cr_range.join("–")} mg/dL per g): its dose is an extrapolation and is not reliable.`);
     }
+    showScenarios(a.scenarios);
     $("results").style.display = "grid";
     $("log_box").style.display = "flex";
     $("m_taken").value = s.dose_U;
@@ -594,6 +644,31 @@ $("calc").onclick = async () => {
     if (/Settings/.test(e.message)) $("settings_box").open = true;
   } finally { $("calc").disabled = false; }
 };
+
+function showScenarios(sc) {
+  const box = $("scn_box"), grid = $("scn_grid");
+  if (!sc || sc.error || !sc.list) {
+    box.style.display = "none";
+    return;
+  }
+  grid.innerHTML = sc.list.map((o, i) => {
+    const m = o.summary;
+    const when = o.meal_delay_min ? `eat in ${o.meal_delay_min} min` : "now";
+    return `<div class="scn${i === sc.best ? " best" : ""}">
+      <h4><span>${o.name}</span>${i === sc.best ? '<span class="pick">suggested</span>' : ""}</h4>
+      <div class="u">${o.dose_U.toFixed(1)} <small>U</small> <small style="font-weight:400;color:var(--muted)">· ${when}</small></div>
+      <div class="d">${o.detail}</div>
+      <div class="peak"><span>peak <b>${Math.round(m.max)}</b></span><span>low <b>${Math.round(m.min)}</b></span><span>3 h <b>${Math.round(m.end)}</b></span></div>
+      ${o.warning ? `<div class="w">${o.warning}</div>` : ""}
+    </div>`;
+  }).join("");
+  box.style.display = "block";
+  // Clicking a card puts its dose in the "insulin actually taken" field
+  [...grid.children].forEach((node, i) => {
+    node.style.cursor = "pointer";
+    node.onclick = () => { $("m_taken").value = sc.list[i].dose_U; };
+  });
+}
 
 $("log").onclick = async () => {
   try {
@@ -807,6 +882,50 @@ function checkAlarms(data, minutes) {
   $("alarm_status").classList.toggle("on", active.length > 0);
   $("alarm_dot").classList.toggle("on", active.length > 0);
 }
+
+// ---------- Advice: what the forecast says to do, before it happens ----------
+// The alarms above fire when glucose has already crossed a threshold. This one fires when the
+// forecast says it is about to, which is the only way to be in time: sugar takes about 15 minutes
+// to work and insulin about an hour.
+const adviceState = {};
+function checkAdvice(data) {
+  const box = $("advice");
+  const w = data.watch;
+  const sug = w && !w.error && w.suggestion;
+  if (!sug) { box.className = "advice"; return; }
+  const key = "advice_" + sug.kind;
+  const st = adviceState[key] ||= {};
+  const now = Date.now();
+  box.className = "advice show" + (sug.kind === "sugar" ? " sugar" : "");
+  $("advice_title").textContent = sug.kind === "sugar" ? "Take sugar" : "Take insulin";
+  $("advice_text").textContent = sug.message;
+  if (st.snoozeUntil > now) return;
+  if (!st.lastFired || now - st.lastFired >= 45 * 60e3) {
+    notifyAdvice(key, sug);
+    st.lastFired = now;
+  }
+}
+// A suggestion is not an alarm: it gets the banner, a sound and a notification, but not the
+// modal dialog, which stays for the thresholds that have actually been crossed.
+function notifyAdvice(key, sug) {
+  const title = sug.kind === "sugar" ? "Sugar now" : "Insulin now";
+  const history = storage.get();
+  history.unshift({ t: new Date().toISOString(), key, title, text: sug.message,
+                    value: Math.round(sug.predicted) });
+  storage.set(history.slice(0, 50));
+  showHistory();
+  if (!alarmCfg || alarmCfg.sound) beep(false);
+  if ("Notification" in window && Notification.permission === "granted") {
+    const n = new Notification(title, { body: sug.message, tag: key });
+    n.onclick = () => { window.focus(); n.close(); };
+  }
+}
+
+$("advice_ok").onclick = () => { $("advice").className = "advice"; };
+$("advice_snooze").onclick = () => {
+  for (const k of ["advice_sugar", "advice_insulin"]) (adviceState[k] ||= {}).snoozeUntil = Date.now() + 30 * 60e3;
+  $("advice").className = "advice";
+};
 
 function showHistory() {
   const h = storage.get();
