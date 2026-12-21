@@ -1,0 +1,135 @@
+"""
+Trains the PPO agent inside the learned model of the patient (model_env.py) instead of the
+hand-written simulator of env.py.
+
+This is the model-based part of the project: the agent never sees the real patient, it sees a model
+built from 14 complete days of log plus 500 days of sensor history. Two things keep it honest:
+    - the uncertainty penalty (MOPO) inside the environment, which removes the reward the agent would
+      get by driving the patient where the model knows nothing;
+    - the final evaluation, which is run in BOTH environments: in the learned model and in the
+      physiological simulator of env.py, which the agent has never seen. An agent that only works in
+      the model it was trained in has exploited the model, not learned the therapy.
+
+Usage:
+    python train_mb.py                          300k steps, about half an hour on a laptop
+    python train_mb.py --steps 1000000 --envs 8
+    python train_mb.py --eval-only ppo_mb      only the evaluation of a saved agent
+"""
+
+# On Windows torch must be imported before numpy and pandas (error WinError 1114 on c10.dll)
+import torch
+
+import argparse
+import time
+
+import numpy as np
+
+from env import MINUTES_PER_DAY, DT, Gluco_env, load_agent
+from model_env import LSTMGlucoEnv, rollout, show
+
+# Range of virtual patients for --randomize, as a multiple of the parameters fitted to the data.
+# Wide upwards on the insulin sensitivity, because the fit is biased downwards.
+RANDOMIZE_ISF = (0.8, 2.5)
+RANDOMIZE_CR = (0.8, 1.6)
+
+
+def make_env(args, seed=0):
+    def build():
+        if args.baseline:
+            # Same patient as the learned model, so that the two agents are comparable
+            env = Gluco_env(episode_days=7, reward_type=args.reward, randomize_patient=args.randomize)
+            isf, cr = patient_parameters(args)
+            env.ISF, env.CR_factor = isf, cr
+            if args.randomize:
+                # The parameters fitted to the data are uncertain: insulin and meals almost always
+                # happen together in the log, so least squares cannot separate them well. Training
+                # over a range of patients gives a policy that does not depend on one exact value.
+                env.ISF_range = (isf * RANDOMIZE_ISF[0], isf * RANDOMIZE_ISF[1])
+                env.CR_range = (cr * RANDOMIZE_CR[0], cr * RANDOMIZE_CR[1])
+        else:
+            env = LSTMGlucoEnv(models_dir=args.models, libre_csv=args.libre_csv, events=args.events,
+                               rollout_hours=args.rollout_hours, uncertainty_lambda=args.lam,
+                               reward_type=args.reward)
+        env.reset(seed=seed)
+        return env
+    return build
+
+
+def patient_parameters(args):
+    """The ISF and CR fitted to the real data by finetune_residual.py."""
+    import json
+    from pathlib import Path
+    config = json.loads((Path(args.models) / "config.json").read_text())
+    return float(config.get("ISF", 40.0)), float(config.get("CR_factor", 1.6))
+
+
+def evaluate(agent, args, steps):
+    """The same agent in the learned model and in the simulator of env.py."""
+    learned = LSTMGlucoEnv(models_dir=args.models, libre_csv=args.libre_csv, events=args.events,
+                           rollout_hours=args.rollout_hours, uncertainty_lambda=0.0,
+                           reward_type=args.reward)
+    learned.reset(seed=123)
+    show("learned model", rollout(learned, lambda o: agent.predict(o, deterministic=True)[0], steps))
+
+    sim = Gluco_env(episode_days=7, reward_type=args.reward, randomize_patient=False)
+    sim.ISF, sim.CR_factor = learned.ISF, learned.CR_factor
+    sim.reset(seed=123)
+    show("simulator env.py", rollout(sim, lambda o: agent.predict(o, deterministic=True)[0], steps))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Trains PPO inside the learned model of the patient.")
+    parser.add_argument("libre_csv", nargs="?", default=None)
+    parser.add_argument("--events", default="data/events.csv")
+    parser.add_argument("--models", default="models/residual")
+    parser.add_argument("--steps", type=int, default=300_000)
+    parser.add_argument("--envs", type=int, default=4, help="environments in parallel")
+    parser.add_argument("--rollout-hours", type=float, default=12)
+    parser.add_argument("--lam", type=float, default=0.02, help="uncertainty penalty per mg/dL")
+    parser.add_argument("--reward", default="shaped", choices=["shaped", "risk", "tight"])
+    parser.add_argument("--out", default="ppo_mb")
+    parser.add_argument("--eval-only", help="only evaluate this saved agent")
+    parser.add_argument("--baseline", action="store_true",
+                        help="train in the simulator of env.py instead, for comparison")
+    parser.add_argument("--randomize", action="store_true",
+                        help="with --baseline: a different virtual patient at every episode, "
+                             "around the parameters fitted to the data")
+    parser.add_argument("--eval-days", type=float, default=30)
+    args = parser.parse_args()
+    if args.libre_csv is None:
+        from load_libre import GLUCOSE_FILE
+        args.libre_csv = GLUCOSE_FILE
+
+    steps_eval = int(args.eval_days * MINUTES_PER_DAY / DT)
+    if args.eval_only:
+        agent = load_agent(args.eval_only, LSTMGlucoEnv(models_dir=args.models, libre_csv=args.libre_csv,
+                                                        events=args.events))
+        print(f"--- {args.eval_days:g} simulated days ---")
+        evaluate(agent, args, steps_eval)
+        return
+
+    from stable_baselines3 import PPO
+    from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
+
+    # SubprocVecEnv would reload the data and the models in every process: with few environments
+    # DummyVecEnv is faster, because the forecast of the ensemble is the slow part anyway
+    vec_cls = DummyVecEnv if args.envs <= 4 else SubprocVecEnv
+    venv = vec_cls([make_env(args, seed=i) for i in range(args.envs)])
+
+    # gamma: with decisions every 5 to 60 minutes, 0.995 keeps about 3 hours of look-ahead,
+    # which is roughly how long insulin acts
+    model = PPO("MlpPolicy", venv, verbose=1, seed=0, gamma=0.995, n_steps=512, batch_size=256)
+    t0 = time.time()
+    model.learn(total_timesteps=args.steps, progress_bar=False)
+    dt = time.time() - t0
+    model.save(args.out)
+    print(f"\nTrained in {dt / 60:.1f} minutes ({args.steps / max(dt, 1e-9):.0f} decisions per second), "
+          f"saved in {args.out}.zip")
+
+    print(f"\n--- {args.eval_days:g} simulated days ---")
+    evaluate(model, args, steps_eval)
+    print("\nThe second line is the real test: the agent has never seen that environment.")
+
+
+if __name__ == "__main__":
+    main()

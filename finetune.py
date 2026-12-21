@@ -194,7 +194,16 @@ def main():
     print(f"Complete days: {len(complete)}, windows: {len(x)}")
 
     # Validation: the windows that end in the last complete days (with their nights)
-    val_start = complete[-args.val_days]
+    # Complete days whose sensor data is already in the export: a day logged after the last
+    # LibreView download has events but no glucose, so it cannot be used yet
+    with_data = {t.normalize() for t in times}
+    usable_days = [d for d in complete if d in with_data]
+    if len(usable_days) < len(complete):
+        print(f"Note: {len(complete) - len(usable_days)} complete days have no sensor data yet "
+              f"(download a new CSV from LibreView); {len(usable_days)} days usable")
+    if len(usable_days) <= args.val_days:
+        raise SystemExit("Not enough complete days with sensor data: download a new export from LibreView.")
+    val_start = usable_days[-args.val_days]
     va = np.asarray(times >= val_start)
     # Training windows must not overlap validation in their future part
     tr = np.asarray(times < val_start - pd.Timedelta(hours=HORIZON_H))
