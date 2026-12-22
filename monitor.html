@@ -99,6 +99,15 @@
   .rows div { display: flex; justify-content: space-between; padding: 3px 0; border-bottom: 1px dashed var(--grid); }
   .rows div:last-child { border-bottom: 0; }
   .note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .fix-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+  .fix h2 { display: flex; align-items: baseline; gap: 8px; }
+  .fix h2 em { font-style: normal; font-size: 12px; font-weight: 400; color: var(--muted); }
+  .hint { font-size: 13px; color: var(--muted); margin: 0 0 12px; }
+  .hint b { color: var(--text); }
+  .presets { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; margin-top: 12px; }
+  .presets label { font-size: 12px; color: var(--muted); display: grid; gap: 4px; max-width: 110px; }
+  .saved-line { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    color: var(--muted); word-break: break-all; margin-top: 10px; }
   .warn { display: none; margin-top: 14px; padding: 10px 14px; border-radius: 10px; font-size: 14px;
           background: rgba(224, 138, 30, 0.14); color: var(--high); }
   .tag { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 99px; margin-left: 6px;
@@ -180,6 +189,7 @@
     <nav class="tabs" aria-label="Pages">
       <a href="#monitor" data-page="monitor" title="Glucose"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span>Glucose</span></a>
       <a href="#meal" data-page="meal" title="Meal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg><span>Meal</span></a>
+      <a href="#fix" data-page="fix" title="Correction"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg><span>Correction</span></a>
       <a href="#alarms" data-page="alarms" title="Alarms"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span>Alarms</span><i class="dot" id="alarm_dot"></i></a>
     </nav>
   </header>
@@ -187,6 +197,7 @@
   <div class="advice" id="advice">
     <div><b id="advice_title"></b><span id="advice_text"></span></div>
     <div class="advice-actions">
+      <button class="secondary" id="advice_log">Log it</button>
       <button class="secondary" id="advice_snooze">Not now</button>
       <button class="secondary" id="advice_ok">Done</button>
     </div>
@@ -299,6 +310,69 @@
   </div>
   </section>
 
+  <section class="page" id="page-fix">
+  <div class="mini">
+    <span>Glucose now</span>
+    <b id="fix_value">--</b><span class="arrow small" id="fix_arrow"></span>
+    <span id="fix_age"></span>
+  </div>
+  <div class="fix-grid">
+
+    <div class="card fix">
+      <h2>Insulin correction <em>between meals</em></h2>
+      <p class="hint" id="fix_i_hint">Enter the units you have actually taken. This page does not
+        decide the dose for you: the forecast on the Glucose page says whether a correction is
+        worth it, the amount is the one agreed with your diabetologist.</p>
+      <div class="form">
+        <label>Units (U)<input id="fix_units" type="number" min="0" max="50" step="0.5" inputmode="decimal"></label>
+        <label>Insulin<select id="fix_insulin_type">
+          <option value="rapid">rapid (correction)</option>
+          <option value="long">long (basal)</option>
+        </select></label>
+        <label>Glucose (mg/dL)<input id="fix_i_glucose" type="number" min="0" max="600" step="1" inputmode="numeric"></label>
+        <label>Time<input id="fix_i_time" type="datetime-local" step="60"></label>
+      </div>
+      <label style="display:block;margin-top:10px">Note<input id="fix_i_notes" type="text" maxlength="120" placeholder="optional"></label>
+      <div class="actions">
+        <button id="fix_i_save">Save to the log</button>
+        <button class="secondary" id="fix_i_now">Now</button>
+        <span class="note" id="fix_i_msg"></span>
+      </div>
+      <div class="saved-line" id="fix_i_line"></div>
+    </div>
+
+    <div class="card fix">
+      <h2>Sugar <em>for a low</em></h2>
+      <p class="hint">Pick what you took and the grams are filled in from your own measurements:
+        liquid glucose <b>0.75 g per ml</b>, a tablespoon of honey <b>17 g</b>, one gummy sweet
+        <b>9 g</b>. For these everything is fast sugar, so sugars equal the carbohydrates.</p>
+      <div class="presets">
+        <label>Glucose (ml)<input id="p_glucose_ml" type="number" min="0" step="5" inputmode="decimal"></label>
+        <label>Honey (tbsp)<input id="p_honey" type="number" min="0" step="1" inputmode="decimal"></label>
+        <label>Sweets (n)<input id="p_sweets" type="number" min="0" step="1" inputmode="numeric"></label>
+        <button class="secondary small" id="fix_s_clear">Clear</button>
+      </div>
+      <div class="form" style="margin-top:12px">
+        <label>Carbohydrates (g)<input id="fix_carbs" type="number" min="0" max="300" step="1" inputmode="decimal"></label>
+        <label>of which sugars (g)<input id="fix_sugars" type="number" min="0" max="300" step="1" inputmode="decimal"></label>
+        <label>Glucose (mg/dL)<input id="fix_s_glucose" type="number" min="0" max="600" step="1" inputmode="numeric"></label>
+        <label>Time<input id="fix_s_time" type="datetime-local" step="60"></label>
+      </div>
+      <label style="display:block;margin-top:10px">Note<input id="fix_s_notes" type="text" maxlength="120" placeholder="optional"></label>
+      <div class="actions">
+        <button id="fix_s_save">Save to the log</button>
+        <button class="secondary" id="fix_s_now">Now</button>
+        <span class="note" id="fix_s_msg"></span>
+      </div>
+      <div class="saved-line" id="fix_s_line"></div>
+    </div>
+
+  </div>
+  <p class="note">Everything saved here, and every meal saved from the Meal page, is appended to
+    data/events.csv with the same columns as a row typed by hand: time, type, name, grams, units,
+    the glucose at that moment and the note. That file never leaves the computer.</p>
+  </section>
+
   <section class="page" id="page-alarms">
   <div class="card">
     <h2>Alarms</h2>
@@ -371,11 +445,11 @@
 let W = 900, H = 360;
 let lastData = null;
 
-// ---------- Pages: #monitor (glucose chart), #meal (meal and bolus), #alarms, #edit/<id> (one meal) ----------
+// ---------- Pages: #monitor (chart), #meal (meal and bolus), #fix (corrections), #alarms, #edit/<id> ----------
 const currentPage = () => {
   const h = location.hash;
   if (h.startsWith("#edit/")) return "edit";
-  return ["#meal", "#alarms"].includes(h) ? h.slice(1) : "monitor";
+  return ["#meal", "#fix", "#alarms"].includes(h) ? h.slice(1) : "monitor";
 };
 let inAppNavigation = false;          // true once the user moved between pages, so "back" can use the history
 function showPage() {
@@ -539,6 +613,15 @@ function showCurrent(data) {
   ma.textContent = "→";
   ma.style.transform = arrow.style.transform;
   document.getElementById("mini_age").textContent = `${c.trend_text} · ${minutes <= 1 ? "just now" : minutes + " min ago"}`;
+  // and on the correction page, where it is also the value written into the log
+  const fv = document.getElementById("fix_value"), fa = document.getElementById("fix_arrow");
+  fv.textContent = `${Math.round(c.mgdl)} mg/dL`;
+  fv.style.color = fa.style.color = color(c.mgdl);
+  fa.textContent = "→";
+  fa.style.transform = arrow.style.transform;
+  document.getElementById("fix_age").textContent =
+    `${c.trend_text} · ${minutes <= 1 ? "just now" : minutes + " min ago"}`;
+  lastReading = { mgdl: Math.round(c.mgdl), minutes };
   return minutes;
 }
 
@@ -563,6 +646,83 @@ async function refresh() {
     banner.style.display = "block";
   }
 }
+
+// ---------- Correction page: insulin and sugar straight into data/events.csv ----------
+// The page never decides a dose here: it records what was actually taken, with the glucose of the
+// moment, so the log keeps the one thing the sensor cannot know by itself.
+let lastReading = null;
+
+function localStamp(d = new Date()) {
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function fixNow(side) {
+  document.getElementById(`fix_${side}_time`).value = localStamp();
+  const g = document.getElementById(`fix_${side}_glucose`);
+  if (lastReading && lastReading.minutes <= 15) g.value = lastReading.mgdl;
+}
+
+const SUGAR_PRESETS = { p_glucose_ml: 0.75, p_honey: 17, p_sweets: 9 };   // grams of carbohydrate each
+
+function sugarFromPresets() {
+  let grams = 0, used = false;
+  for (const [id, per] of Object.entries(SUGAR_PRESETS)) {
+    const v = +document.getElementById(id).value || 0;
+    if (v > 0) { grams += v * per; used = true; }
+  }
+  if (!used) return;
+  const g = Math.round(grams * 10) / 10;
+  document.getElementById("fix_carbs").value = g;
+  document.getElementById("fix_sugars").value = g;   // these are all fast sugars
+}
+
+for (const id of Object.keys(SUGAR_PRESETS)) {
+  document.getElementById(id).addEventListener("input", sugarFromPresets);
+}
+
+document.getElementById("fix_s_clear").onclick = () => {
+  for (const id of [...Object.keys(SUGAR_PRESETS), "fix_carbs", "fix_sugars", "fix_s_notes"]) {
+    document.getElementById(id).value = "";
+  }
+};
+
+async function saveCorrection(side, body) {
+  const msg = document.getElementById(`fix_${side}_msg`), line = document.getElementById(`fix_${side}_line`);
+  msg.textContent = "saving…";
+  line.textContent = "";
+  try {
+    const r = await post("/api/correction", {
+      ...body,
+      timestamp: document.getElementById(`fix_${side}_time`).value,
+      glucose_mgdl: document.getElementById(`fix_${side}_glucose`).value,
+      notes: document.getElementById(`fix_${side}_notes`).value,
+    });
+    msg.textContent = "saved to data/events.csv";
+    line.textContent = r.line;
+    refresh();                                   // the new event appears on the chart
+  } catch (e) {
+    msg.textContent = e.message;
+  }
+}
+
+document.getElementById("fix_i_now").onclick = () => fixNow("i");
+document.getElementById("fix_s_now").onclick = () => fixNow("s");
+
+document.getElementById("fix_i_save").onclick = () => saveCorrection("i", {
+  kind: "insulin",
+  insulin_U: document.getElementById("fix_units").value,
+  insulin_type: document.getElementById("fix_insulin_type").value,
+});
+
+document.getElementById("fix_s_save").onclick = () => saveCorrection("s", {
+  kind: "sugar",
+  carbs_g: document.getElementById("fix_carbs").value,
+  sugars_g: document.getElementById("fix_sugars").value,
+});
+
+// Opening the page stamps both forms with the current time and the last reading
+addEventListener("hashchange", () => { if (currentPage() === "fix") { fixNow("i"); fixNow("s"); } });
 
 // ---------- Meal form ----------
 const $ = id => document.getElementById(id);
@@ -888,6 +1048,8 @@ function checkAlarms(data, minutes) {
 // forecast says it is about to, which is the only way to be in time: sugar takes about 15 minutes
 // to work and insulin about an hour.
 const adviceState = {};
+let shownSuggestion = null;        // the suggestion on the banner, so "Log it" can fill the form
+
 function checkAdvice(data) {
   const box = $("advice");
   const w = data.watch;
@@ -897,6 +1059,7 @@ function checkAdvice(data) {
   const st = adviceState[key] ||= {};
   const now = Date.now();
   box.className = "advice show" + (sug.kind === "sugar" ? " sugar" : "");
+  shownSuggestion = sug;
   $("advice_title").textContent = sug.kind === "sugar" ? "Take sugar" : "Take insulin";
   $("advice_text").textContent = sug.message;
   if (st.snoozeUntil > now) return;
@@ -922,6 +1085,23 @@ function notifyAdvice(key, sug) {
 }
 
 $("advice_ok").onclick = () => { $("advice").className = "advice"; };
+// "Log it" only fills the correction form with what was suggested: saving is still a deliberate click
+$("advice_log").onclick = () => {
+  const sug = shownSuggestion;
+  $("advice").className = "advice";
+  if (!sug) return;
+  const side = sug.kind === "sugar" ? "s" : "i";
+  if (sug.kind === "sugar") {
+    $("fix_carbs").value = Math.round(sug.amount || 0) || "";
+    $("fix_sugars").value = $("fix_carbs").value;
+  } else {
+    $("fix_units").value = sug.amount ? (+sug.amount).toFixed(1) : "";
+    $("fix_insulin_type").value = "rapid";
+  }
+  location.hash = "#fix";
+  fixNow(side);
+  $(`fix_${side}_msg`).textContent = "suggested amount filled in: check it, then save";
+};
 $("advice_snooze").onclick = () => {
   for (const k of ["advice_sugar", "advice_insulin"]) (adviceState[k] ||= {}).snoozeUntil = Date.now() + 30 * 60e3;
   $("advice").className = "advice";

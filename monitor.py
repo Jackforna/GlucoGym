@@ -3,6 +3,9 @@ Local glucose monitor: reads the current glucose from LibreLinkUp and shows it i
 
 The page also has a meal form: it suggests a bolus with the standard bolus calculator and, for
 comparison, with the GlucoGym PPO agent (see bolus.py), and can save the meal to data/events.csv.
+A third page logs the two things that happen between meals: an insulin correction (or the evening
+basal) and the sugar taken for a low. Everything the page writes goes into the same data/events.csv
+with the same columns as a hand-typed row, so the training scripts read it without any conversion.
 
 On top of that it forecasts (see forecast.py). Every reading is turned into two to three hours of
 predicted glucose, drawn dashed to the right of "now" on the chart. The meal form uses it to show
@@ -210,7 +213,9 @@ def log_meal(req):
                      "insulin_type": "rapid", "glucose_mgdl": req.get("glucose_mgdl") or "",
                      "source": "manual", "notes": "logged from the monitor page"})
     rows.append({"timestamp": f"{t:%Y-%m-%d %H:%M}", "type": "meal", "meal_id": meal_id, "name": name,
-                 **macros, "source": req.get("source") or "manual", "notes": req.get("notes") or ""})
+                 **macros, "glucose_mgdl": "" if dose > 0 else (req.get("glucose_mgdl") or ""),
+                 "source": req.get("source") or "manual",
+                 "notes": req.get("notes") or "logged from the monitor page"})
     with EVENTS_LOCK:
         new = not os.path.exists(EVENTS)
         os.makedirs(os.path.dirname(EVENTS), exist_ok=True)
@@ -220,6 +225,57 @@ def log_meal(req):
                 w.writeheader()
             w.writerows(rows)
     return {"saved": len(rows), "meal_id": meal_id}
+
+
+SUGAR_NAMES = {"hypo treatment", "snack", "sugar"}
+
+
+def log_correction(req):
+    """Appends one correction to data/events.csv: insulin (rapid or basal) or sugar.
+
+    Same log and same columns as the meals, so a correction entered here is indistinguishable from
+    one typed into the file by hand and is picked up by the training scripts without any conversion.
+    """
+    kind = (req.get("kind") or "").strip()
+    if kind not in ("insulin", "sugar"):
+        raise ValueError("A correction is either insulin or sugar")
+    now = datetime.now().replace(second=0, microsecond=0)
+    stamp = _timestamp(req["timestamp"]) if req.get("timestamp") else f"{now:%Y-%m-%d %H:%M}"
+    when = datetime.strptime(stamp, "%Y-%m-%d %H:%M")
+    if when > now + timedelta(minutes=5):
+        raise ValueError("A correction cannot be logged in the future")
+    if when < now - timedelta(days=7):
+        raise ValueError("That time is more than a week ago: check the date")
+    row = {"timestamp": stamp, "glucose_mgdl": _number(req.get("glucose_mgdl"), "glucose", 600),
+           "source": "manual", "notes": (req.get("notes") or "").replace("\n", " ").strip()}
+
+    if kind == "insulin":
+        dose = _number(req.get("insulin_U"), "insulin", 50)
+        if not dose or float(dose) <= 0:
+            raise ValueError("Enter how many units you took")
+        basal = (req.get("insulin_type") or "rapid") == "long"
+        row.update({"type": "basal" if basal else "bolus", "name": "basal" if basal else "correction",
+                    "insulin_U": dose, "insulin_type": "long" if basal else "rapid"})
+    else:
+        carbs = _number(req.get("carbs_g"), "carbohydrates", 300)
+        if not carbs or float(carbs) <= 0:
+            raise ValueError("Enter how many grams of carbohydrates you took")
+        sugars = _number(req.get("sugars_g"), "sugars", 300) or carbs
+        if float(sugars) > float(carbs):
+            raise ValueError("Sugars cannot be more than the carbohydrates")
+        name = (req.get("name") or "hypo treatment").strip()
+        row.update({"type": "sugar", "name": name if name in SUGAR_NAMES else "hypo treatment",
+                    "carbs_g": carbs, "sugars_g": sugars})
+
+    with EVENTS_LOCK:
+        new_file = not os.path.exists(EVENTS)
+        os.makedirs(os.path.dirname(EVENTS), exist_ok=True)
+        with open(EVENTS, "a", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=EVENT_COLUMNS, lineterminator="\n", extrasaction="ignore")
+            if new_file:
+                w.writeheader()
+            w.writerow(row)
+    return {"saved": 1, "line": ", ".join(str(row.get(k, "")) for k in EVENT_COLUMNS if row.get(k, ""))}
 
 
 MEAL_FIELDS = ["timestamp", "name", "carbs_g", "sugars_g", "protein_g", "fat_g", "fiber_g", "source", "notes"]
@@ -391,6 +447,8 @@ def make_handler(monitor):
                 elif self.path == "/api/meal":
                     self._json(update_meal(req))
                     monitor.cache_time = 0
+                elif self.path == "/api/correction":
+                    self._json(log_correction(req))
                 elif self.path == "/api/alarms":
                     self._json(save_alarms(req))
                 else:
