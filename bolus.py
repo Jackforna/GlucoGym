@@ -1,7 +1,11 @@
 """
 Bolus advice for a meal, used by the monitor page.
 
-Two independent suggestions, shown side by side:
+The dose suggested on the page is the agent's, inside a safety envelope: the forecast of forecast.py
+lowers it in half units until it no longer ends below 70 mg/dL, and the shield of env.py still
+applies. The standard calculator stays, as the reference every clinician would use.
+
+The three blocks:
     1. Standard bolus calculator (the method used by clinical bolus calculators):
            meal insulin = carbs / carb ratio
            correction   = (glucose - target) / ISF
@@ -27,7 +31,7 @@ from env import DT, Gluco_env, absorbed_fraction, insulin_on_board
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "data", "settings.json")
-MODEL = os.path.join(HERE, "ppo_model")
+MODEL = os.path.join(HERE, "ppo_tight2")  # the agent the page asks; see agent_backtest.py
 DOSE_STEP = 0.5            # pens: half units
 LOW_BG = 70.0              # mg/dL: below this, no insulin
 CAUTION_BG = 90.0          # mg/dL: below this, the shield blocks insulin in the simulator too
@@ -97,8 +101,8 @@ def get_agent():
     return _agent
 
 
-def agent_advice(meal, bg, trend, boluses, meals, now, s, minutes_to_meal=0):
-    # Rebuild the environment state from the real data, then ask the agent what it would inject now
+def build_env(meal, bg, trend, boluses, meals, now, s, minutes_to_meal=0):
+    # Rebuild the environment state from the real data: the patient as the agent would see him now
     env = Gluco_env(randomize_patient=False)
     env.reset(seed=0)
     env.ISF = s["isf"]
@@ -126,12 +130,21 @@ def agent_advice(meal, bg, trend, boluses, meals, now, s, minutes_to_meal=0):
                       fpu=fpu, est_fpu=fpu, started=False)]
     env.next_meal_idx = 0
     env.next_interval = 30
+    return env
 
+
+def agent_advice(meal, bg, trend, boluses, meals, now, s, minutes_to_meal=0):
+    # What the agent injects at this instant. It decides again every 20-40 minutes, so this is the
+    # first instalment of a plan, not the whole meal bolus: agent_plan() rolls the rest forward.
+    env = build_env(meal, bg, trend, boluses, meals, now, s, minutes_to_meal)
     obs = env.observe()
     action = get_agent().predict(obs, deterministic=True)[0]
     dose, sugar = float(action[0]) * env.dose_step, float(action[1]) * 15.0
     shielded, sugar_s, _ = env._shield(dose, sugar)
-    # The agent only saw patients inside these ranges: outside them its dose is an extrapolation
+    # The agent only saw patients inside these ranges: outside them its dose is an extrapolation.
+    # These are the ranges of env.py. An agent trained with train_mb.py --randomize saw a different
+    # set, centred on the ISF and CR fitted to the real data, so for those agents this flag is only
+    # a rough guide: the ranges actually used are the ones printed by the training run.
     trained = (env.ISF_range[0] <= env.ISF <= env.ISF_range[1]) and (env.CR_range[0] <= env.CR_factor <= env.CR_range[1])
     return {"dose_U": float(shielded), "requested_U": dose, "sugar_g": float(sugar_s),
             "shield_changed": bool(shielded != dose or sugar_s != sugar),
@@ -139,6 +152,86 @@ def agent_advice(meal, bg, trend, boluses, meals, now, s, minutes_to_meal=0):
             "outside_training": not trained,
             "patient": {"isf": env.ISF, "cr_mgdl_per_g": round(env.CR_factor, 2),
                         "isf_range": env.ISF_range, "cr_range": env.CR_range}}
+
+
+FPU_DELAY_MIN = 150.0       # env.theta_fpu: when the fat-protein rise is at its strongest
+
+
+def _rollout(meal, bg, trend, boluses, meals, now, s, minutes_to_meal, hours):
+    env = build_env(meal, bg, trend, boluses, meals, now, s, minutes_to_meal)
+    env.episode_minutes = env.t + hours * 60
+    agent = get_agent()
+    schedule, sugar = [], 0.0
+    obs = env.observe()
+    for _ in range(int(hours * 60 / 10) + 5):          # a decision every 20-40 min: this is plenty
+        minute = env.t
+        action = agent.predict(obs, deterministic=True)[0]
+        before_insulin, before_carbs = len(env.active_boluses), len(env.active_carbs)
+        obs, _, terminated, truncated, _ = env.step(action)
+        if len(env.active_boluses) > before_insulin:
+            schedule.append({"in_min": int(round(minute)),
+                             "dose_U": round(float(env.active_boluses[-1]["dose"]), 2)})
+        for c in env.active_carbs[before_carbs:]:
+            if c["theta"] == env.theta_rescue:          # only the rescue sugar, not the meal
+                sugar += c["grams"]
+        if terminated or truncated:
+            break
+    return schedule, sugar
+
+
+def agent_plan(meal, bg, trend, boluses, meals, now, s, minutes_to_meal=0, hours=4.0, split_fpu=True):
+    """The whole sequence of injections the agent would make over the next hours, not just the first.
+
+    The agent of env.py does not give one bolus per meal: it decides again every 20-40 minutes and
+    doses in instalments, watching the sensor. Comparing its first instalment with a pen bolus is
+    comparing two different things, so here the environment is rolled forward and every injection is
+    collected.
+
+    The rollout runs inside the simulator, so the glucose it reacts to is simulated, not real: the
+    plan is what the agent would do IF the patient behaved like env.py. It is a reasonable estimate
+    of the total, not a prediction of the future.
+    """
+    schedule, sugar = _rollout(meal, bg, trend, boluses, meals, now, s, minutes_to_meal, hours)
+    total = sum(x["dose_U"] for x in schedule)
+
+    # The fat-protein share, moved to where it is actually needed.
+    #
+    # Rapid insulin is finished in four to five hours; the rise from fat and protein is at its
+    # strongest around 150 minutes and goes on for six to eight. An agent that gives that share with
+    # the meal lands the insulin while the carbohydrates are still coming in, which is a low first
+    # and a high afterwards, with nothing left to cover it. How much of its dose IS that share is
+    # measured, not assumed: the same rollout is run again on the same meal with the fat and the
+    # protein set to zero, and the difference is what the agent was adding for them.
+    later = 0.0
+    if split_fpu and (float(meal.get("fat_g") or 0) > 0 or float(meal.get("protein_g") or 0) > 0):
+        lean = {**meal, "protein_g": 0.0, "fat_g": 0.0}
+        lean_schedule, _ = _rollout(lean, bg, trend, boluses, meals, now, s, minutes_to_meal, hours)
+        lean_total = sum(x["dose_U"] for x in lean_schedule)
+        measured = max(0.0, total - lean_total)
+        # The agent doses in steps, so when it crosses one the whole jump would be charged to the
+        # fat and protein. Cap it at what they can justify: their carbohydrate equivalent divided
+        # by the carb ratio. Above that the difference is the agent's granularity, not physiology.
+        fpu = (4 * float(meal.get("protein_g") or 0) + 9 * float(meal.get("fat_g") or 0)) / 100
+        cap = fpu * Gluco_env().fpu_carb_equiv / float(s["carb_ratio"])
+        later = round(min(measured, cap) / DOSE_STEP) * DOSE_STEP
+        if later:
+            # Take it off the instalments that are closest to the meal, latest first
+            left = later
+            for x in reversed(schedule):
+                cut = min(x["dose_U"], left)
+                x["dose_U"] = round(x["dose_U"] - cut, 2)
+                left -= cut
+                if left <= 1e-9:
+                    break
+            later -= left                       # if there was not enough to take off, move less
+            schedule = [x for x in schedule if x["dose_U"] > 0]
+            schedule.append({"in_min": int(FPU_DELAY_MIN), "dose_U": round(later, 2), "fpu": True})
+    total_now = sum(x["dose_U"] for x in schedule if not x.get("fpu"))
+    return {"total_U": round(float(total), 2), "with_meal_U": round(float(total_now), 2),
+            "fpu_U": round(float(later), 2), "fpu_delay_min": int(FPU_DELAY_MIN),
+            "sugar_g": round(float(sugar), 1), "schedule": schedule, "hours": hours,
+            "now_U": float(schedule[0]["dose_U"]) if schedule and schedule[0]["in_min"] == 0 else 0.0,
+            "simulated": True}
 
 
 def advice(meal, current, points, events, minutes_to_meal=0, exercise_soon=False):
@@ -177,16 +270,32 @@ def advice(meal, current, points, events, minutes_to_meal=0, exercise_soon=False
     out = {"glucose": bg, "trend_mgdl_h": round(trend), "reading_age_min": round(age),
            "standard": std, "warnings": warnings, "settings": s}
 
-    # Three dosing scenarios with the forecast each one leads to (forecast.py)
+    # The agent decides the dose; the forecast is the envelope it is not allowed to leave.
+    # Its plan, not its first instalment, is what compares with a pen bolus: in env.py the agent
+    # injects in instalments every 20-40 minutes, so one question gives one instalment.
+    plan_U, agent_later = None, (0.0, 0)
+    try:
+        out["agent"] = agent_advice(meal, bg, trend, boluses, meals, now, s, minutes_to_meal)
+        out["agent_plan"] = agent_plan(meal, bg, trend, boluses, meals, now, s, minutes_to_meal)
+        plan_U = out["agent_plan"]["with_meal_U"]
+        agent_later = (out["agent_plan"]["fpu_U"], out["agent_plan"]["fpu_delay_min"])
+    except Exception as e:
+        out["agent"] = {"error": str(e)}
+
     try:
         import forecast
-        state = forecast.build_state(bg, trend, boluses, meals, s, exercise_soon, env)
-        out["scenarios"] = forecast.scenarios(state, meal, s, env)
+        history = forecast.recent_history(points, now, minutes_ago)
+        state = forecast.build_state(bg, trend, boluses, meals, s, exercise_soon, env, history)
+        out["insulin_delay_min"] = state["insulin_delay_min"]
+        if state["insulin_delay_min"] >= 15:
+            # Shown, never acted on: see DELAY_ACTS in forecast.py for the measurement that says so.
+            warnings.append(f"The insulin already injected replays as about "
+                            f"{state['insulin_delay_min']:.0f} minutes late. On this log that "
+                            f"mostly means the glucose is high, not that the insulin is slow, so "
+                            f"the dose below does not take it into account.")
+        out["scenarios"] = forecast.scenarios(state, meal, s, env, agent_U=plan_U,
+                                              agent_later=agent_later)
         out["no_action"] = forecast.curve(state)
     except Exception as e:
         out["scenarios"] = {"error": f"Forecast not available: {e}"}
-    try:
-        out["agent"] = agent_advice(meal, bg, trend, boluses, meals, now, s, minutes_to_meal)
-    except Exception as e:                                   # e.g. stable_baselines3 not installed
-        out["agent"] = {"error": f"Agent not available: {e}"}
     return out

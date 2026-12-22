@@ -92,7 +92,8 @@ def physiology_terms(df, ev, env, horizon=HORIZON_STEPS):
             continue
         age = offsets - start * DT
         # Units still to act: what disappears between i and i+k is what acted in between
-        curve = np.where(age >= 0, b["insulin_U"] * insulin_on_board(np.maximum(age, 0), env.insulin_peak), 0.0)
+        curve = np.where(age >= 0, b["insulin_U"] * insulin_on_board(np.maximum(age, 0), env.insulin_peak,
+                                                                      env.insulin_duration), 0.0)
         accumulate(curve, start, insulin_term, -1.0)   # insulin_term = iob(i) - iob(i+k)
 
     macro = ("carbs_g", "sugars_g", "protein_g", "fat_g", "fiber_g")
@@ -193,7 +194,8 @@ def check_against_env(env, ev, df, carb_term, insulin_term, cr, isf, when=None):
                 carbs.append((grams, theta, age))
     total, step_by_step = 0.0, []
     for _ in range(HORIZON_STEPS):
-        drop = sum(u * (insulin_on_board(a, env.insulin_peak) - insulin_on_board(a + DT, env.insulin_peak))
+        drop = sum(u * (insulin_on_board(a, env.insulin_peak, env.insulin_duration)
+                        - insulin_on_board(a + DT, env.insulin_peak, env.insulin_duration))
                    for u, a in boluses) * isf
         rise = sum(g * cr * (absorbed_fraction(a + DT, th) - absorbed_fraction(a, th)) for g, th, a in carbs)
         total += rise - drop

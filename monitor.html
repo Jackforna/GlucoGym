@@ -276,19 +276,25 @@
         <div class="note" id="std_note"></div>
       </div>
       <div class="result">
-        <h3>GlucoGym agent <span class="tag">experimental</span></h3>
+        <h3>GlucoGym agent <span class="tag">decides the dose</span></h3>
         <div class="dose" id="ag_dose">--</div>
         <div class="rows" id="ag_rows"></div>
-        <div class="note">Trained on simulated patients, never validated on real data: for comparison only.</div>
+        <div class="note">The agent injects in instalments, deciding again every 20–40 minutes: the
+          total of its plan is what compares with one pen bolus. The share it adds for fat and protein
+          is measured (the same rollout without them) and moved to 2.5 hours later, where that rise
+          actually is: given with the meal it would land while the carbohydrates are still coming in.
+          The plan is rolled forward inside the simulator, so it is an estimate, not a prediction.
+          Trained on simulated patients and never validated on real data: check every dose yourself.</div>
       </div>
     </div>
 
     <div class="scenarios" id="scn_box" style="display:none">
       <h3>Three ways to dose it</h3>
-      <p class="note">Each one is worked out with the forecast, not by multiplying the dose: the
-        prudent one is the largest dose that is not predicted to go below 85 mg/dL, the pre-bolus is
-        the same dose with the meal a quarter of an hour later. The marked one has the lowest
-        predicted peak among those that stay above 70.</p>
+      <p class="note">The first card is the agent's own decision, lowered half a unit at a time only
+        if the forecast says it would end below 70 mg/dL: the agent decides the dose, the forecast
+        decides what it is not allowed to do. The other two are the reference a clinician would use —
+        the largest dose that stays above 85 mg/dL, and the standard calculator. The marked card is
+        the suggestion.</p>
       <div class="scn-grid" id="scn_grid"></div>
     </div>
 
@@ -781,12 +787,19 @@ $("calc").onclick = async () => {
     if (g.error) {
       $("ag_dose").innerHTML = "–"; rows($("ag_rows"), [["", g.error]]);
     } else {
-      $("ag_dose").innerHTML = `${g.dose_U.toFixed(1)} <small>U now</small>`;
+      const plan = a.agent_plan;
+      $("ag_dose").innerHTML = plan
+        ? `${plan.total_U.toFixed(1)} <small>U over ${plan.hours} h</small>`
+        : `${g.dose_U.toFixed(1)} <small>U now</small>`;
+      const sched = plan && plan.schedule.length
+        ? plan.schedule.map(x => `${x.dose_U} U ${x.in_min ? "in " + x.in_min + " min" : "now"}`).join(", ")
+        : "nothing";
       rows($("ag_rows"), [
-        ["agent request", units(g.requested_U)],
-        ["after the safety shield", units(g.dose_U)],
+        ["with the meal", units(plan ? plan.with_meal_U : g.dose_U)],
+        ["for fat and protein, later", plan && plan.fpu_U
+          ? `${units(plan.fpu_U)} in ${(plan.fpu_delay_min / 60).toFixed(1)} h` : "none"],
+        ["its plan (simulated)", sched],
         ["sugar suggested", g.sugar_g ? `${g.sugar_g} g` : "none"],
-        ["injections left (24 h)", g.injections_left],
       ]);
       if (g.outside_training) a.warnings.push(
         `Your settings (ISF ${g.patient.isf}, ${g.patient.cr_mgdl_per_g} mg/dL per g of carbs) are outside the ` +
@@ -796,7 +809,8 @@ $("calc").onclick = async () => {
     showScenarios(a.scenarios);
     $("results").style.display = "grid";
     $("log_box").style.display = "flex";
-    $("m_taken").value = s.dose_U;
+    const pick = a.scenarios && a.scenarios.list && a.scenarios.list[a.scenarios.best];
+    $("m_taken").value = pick ? pick.dose_U : s.dose_U;     // the later share is not taken now
     $("warn").textContent = a.warnings.join(" ");
     $("warn").style.display = a.warnings.length ? "block" : "none";
   } catch (e) {
@@ -816,7 +830,8 @@ function showScenarios(sc) {
     const when = o.meal_delay_min ? `eat in ${o.meal_delay_min} min` : "now";
     return `<div class="scn${i === sc.best ? " best" : ""}">
       <h4><span>${o.name}</span>${i === sc.best ? '<span class="pick">suggested</span>' : ""}</h4>
-      <div class="u">${o.dose_U.toFixed(1)} <small>U</small> <small style="font-weight:400;color:var(--muted)">· ${when}</small></div>
+      <div class="u">${o.dose_U.toFixed(1)} <small>U</small> <small style="font-weight:400;color:var(--muted)">· ${when}</small>${
+        o.later_U ? `<small style="font-weight:400;color:var(--muted)"> + ${o.later_U} U in ${(o.later_min / 60).toFixed(1)} h</small>` : ""}</div>
       <div class="d">${o.detail}</div>
       <div class="peak"><span>peak <b>${Math.round(m.max)}</b></span><span>low <b>${Math.round(m.min)}</b></span><span>3 h <b>${Math.round(m.end)}</b></span></div>
       ${o.warning ? `<div class="w">${o.warning}</div>` : ""}
@@ -1060,8 +1075,13 @@ function checkAdvice(data) {
   const now = Date.now();
   box.className = "advice show" + (sug.kind === "sugar" ? " sugar" : "");
   shownSuggestion = sug;
-  $("advice_title").textContent = sug.kind === "sugar" ? "Take sugar" : "Take insulin";
+  $("advice_title").textContent =
+    sug.kind === "sugar" ? "Take sugar" : sug.kind === "wait" ? "Wait, do not correct" : "Take insulin";
   $("advice_text").textContent = sug.message;
+  // "Wait" is the page telling you NOT to act: it gets the banner, never a sound or a notification,
+  // and nothing to log, because the dose it is talking about has already been given.
+  $("advice_log").style.display = sug.kind === "wait" ? "none" : "";
+  if (sug.kind === "wait") return;
   if (st.snoozeUntil > now) return;
   if (!st.lastFired || now - st.lastFired >= 45 * 60e3) {
     notifyAdvice(key, sug);

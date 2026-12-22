@@ -46,7 +46,64 @@ MIN_UNITS = 1.0              # never suggest less insulin than this
 QUIET_MINUTES = 45.0         # between two suggestions of the same kind
 
 
-def build_state(bg, trend, boluses, meals, settings, exercise_soon=False, env=None):
+# Whether the estimated delay is allowed to change anything, as opposed to only being reported.
+# It is False because insulin_delay.py measured it on 224 moments of this log and the estimate did
+# not survive the check: the moments it calls late are also the moments with the higher glucose
+# (correlation +0.36), and once the starting glucose is held fixed each minute of estimated delay is
+# worth -0.013 mg/dL over the next two hours with a standard error of 0.096, that is nothing.
+# Inside the 140-250 band the late moments even come down LESS than the punctual ones. So the
+# estimate is a restatement of "the glucose is high", and holding a correction back on it would
+# withhold insulin exactly where it was needed. Measure again when the log is longer, with isolated
+# corrections away from meals; until then this stays off and the number is shown, not acted on.
+DELAY_ACTS = False
+
+MAX_DELAY_MIN = 90.0         # the most an injection is assumed to be running late
+DELAY_WINDOW_MIN = 90.0      # how far back the glucose is compared with the physiology
+DELAY_MIN_IOB = 0.5          # below this there is nothing whose absorption could be late
+
+
+def estimate_insulin_delay(state, history, now_bg=None):
+    """How late the insulin already injected seems to be running, in minutes.
+
+    The same injection is not absorbed at the same speed every time: the site, the temperature and
+    the depth all change it. When a correction is slower than the curve says, the glucose has not
+    come down YET, and a page that reads that as "the insulin is not working" suggests more insulin
+    on top of a dose that is still to arrive. That is the way to stack two doses into one low.
+
+    So the discrepancy is measured instead of assumed: the physiology is replayed over the last
+    `DELAY_WINDOW_MIN` minutes for every delay from 0 to `MAX_DELAY_MIN`, each one shifting the age
+    of the injections already given, and the delay whose replay lands closest to the glucose that
+    was really measured is the one returned. Zero means the insulin is on time, or that there is
+    not enough insulin on board for the question to mean anything.
+
+    `history` is the recent glucose, oldest first, as {"min": minutes ago, "mgdl": value}.
+    """
+    iob = sum(b["dose"] * float(insulin_on_board(b["age"], state["insulin_peak"]))
+              for b in state["boluses"])
+    past = [p for p in history if 20 <= p["min"] <= DELAY_WINDOW_MIN]
+    if iob < DELAY_MIN_IOB or not past:
+        return 0.0, 0.0
+
+    def replay(delay):
+        # Glucose expected now, starting from each past reading, with the injections `delay` late
+        error = 0.0
+        for p in past:
+            w = p["min"]                       # minutes between that reading and now
+            rise = sum(c["grams"] * (absorbed_fraction(c["age"], c["theta"])
+                                     - absorbed_fraction(max(c["age"] - w, 0.0), c["theta"]))
+                       for c in state["carbs"]) * state["carb_effect"]
+            drop = sum(b["dose"] * (insulin_on_board(max(b["age"] - w - delay, 0.0), state["insulin_peak"])
+                                    - insulin_on_board(max(b["age"] - delay, 0.0), state["insulin_peak"]))
+                       for b in state["boluses"]) * state["isf"]
+            error += (p["mgdl"] + rise - drop - state["bg"]) ** 2
+        return error / len(past)
+
+    best = min(np.arange(0.0, MAX_DELAY_MIN + 1, 5.0), key=replay)
+    gain = replay(0.0) - replay(best)          # how much the delay explains that zero does not
+    return float(best), float(gain)
+
+
+def build_state(bg, trend, boluses, meals, settings, exercise_soon=False, env=None, history=None):
     """
     Everything the forecast needs, from what bolus.active_events already returns.
 
@@ -70,7 +127,7 @@ def build_state(bg, trend, boluses, meals, settings, exercise_soon=False, env=No
             if grams > 0:
                 carbs.append({"grams": grams, "theta": theta, "age": age})
     isf = float(settings["isf"]) * (1 + EXERCISE_BOOST if exercise_soon else 1)
-    return {
+    state = {
         "bg": float(bg),
         "trend": float(trend),
         "boluses": [{"dose": float(b["dose"]), "age": float(b["age"])} for b in boluses
@@ -80,7 +137,16 @@ def build_state(bg, trend, boluses, meals, settings, exercise_soon=False, env=No
         "carb_effect": isf / float(settings["carb_ratio"]),
         "insulin_peak": float(env.insulin_peak),
         "exercise_soon": bool(exercise_soon),
+        "insulin_delay_min": 0.0,
     }
+    if history:
+        delay, _ = estimate_insulin_delay(state, history)
+        state["insulin_delay_min"] = delay
+        if delay > 0 and DELAY_ACTS:
+            # The injections are treated as younger than the clock says, which is what "late" means
+            for b in state["boluses"]:
+                b["age"] = max(0.0, b["age"] - delay)
+    return state
 
 
 def _absorbed(carbs, extra, a, b, meal_delay=0.0):
@@ -96,30 +162,42 @@ def _absorbed(carbs, extra, a, b, meal_delay=0.0):
     return total
 
 
-def _acted(boluses, peak, extra_units, delay, a, b):
-    """Units that act between minute a and minute b of the forecast."""
+def _acted(boluses, peak, extra, a, b):
+    """Units that act between minute a and minute b of the forecast.
+
+    `extra` is the list of doses not yet given, each {"units", "delay"}: a dose planned for later
+    simply starts acting later, which is the whole point of splitting the fat-protein share off.
+    """
     total = 0.0
     for x in boluses:
         total += x["dose"] * (insulin_on_board(x["age"] + a, peak) - insulin_on_board(x["age"] + b, peak))
-    if extra_units > 0 and b - delay > 0:
-        total += extra_units * (insulin_on_board(max(a - delay, 0.0), peak)
-                                - insulin_on_board(b - delay, peak))
+    for x in extra:
+        units, delay = x["units"], x["delay"]
+        if units > 0 and b - delay > 0:
+            total += units * (insulin_on_board(max(a - delay, 0.0), peak)
+                              - insulin_on_board(b - delay, peak))
     return float(total)
 
 
-def curve(state, extra_units=0.0, delay=0.0, extra_carbs=(), horizon=HORIZON_MIN, meal_delay=0.0):
+def curve(state, extra_units=0.0, delay=0.0, extra_carbs=(), horizon=HORIZON_MIN, meal_delay=0.0,
+          extra_doses=()):
     """
     The predicted glucose, every 5 minutes, with an optional dose and meal added now.
 
     `delay` moves the DOSE later, `meal_delay` moves the MEAL later. A pre-bolus is the second one:
     the insulin goes in now and the food follows a quarter of an hour afterwards, which is the one
     change that lowers the peak without changing the dose.
+
+    `extra_doses` is a whole plan instead of a single dose: a list of {"units", "delay"}, used for
+    the fat-protein share, which is given hours after the meal and not with it.
     """
     extra_carbs = list(extra_carbs)
+    extra = [{"units": float(extra_units), "delay": float(delay)}] + [
+        {"units": float(d["units"]), "delay": float(d["delay"])} for d in extra_doses]
     peak = state["insulin_peak"]
     # What the physiology says is happening right now, mg/dL per hour
     phys_now = (_absorbed(state["carbs"], [], 0, DT) * state["carb_effect"]
-                - _acted(state["boluses"], peak, 0, 0, 0, DT) * state["isf"]) * 60 / DT
+                - _acted(state["boluses"], peak, [], 0, DT) * state["isf"]) * 60 / DT
     unexplained = state["trend"] - phys_now
 
     bg = state["bg"]
@@ -127,7 +205,7 @@ def curve(state, extra_units=0.0, delay=0.0, extra_carbs=(), horizon=HORIZON_MIN
     t = 0.0
     while t < horizon:
         rise = _absorbed(state["carbs"], extra_carbs, t, t + DT, meal_delay) * state["carb_effect"]
-        drop = _acted(state["boluses"], peak, extra_units, delay, t, t + DT) * state["isf"]
+        drop = _acted(state["boluses"], peak, extra, t, t + DT) * state["isf"]
         drift = unexplained * 0.5 ** (t / TREND_HALF_LIFE) * DT / 60
         bg = float(np.clip(bg + rise - drop + drift, 20, 500))
         t += DT
@@ -149,7 +227,21 @@ def _first(points, test):
     return None
 
 
-def scenarios(state, meal, settings, env=None):
+def clip_to_safe(state, units, parts, floor=HYPO_FLOOR):
+    """The agent's dose, lowered in half units until the forecast no longer goes under `floor`.
+
+    This is the whole safety envelope around the agent: it can decide the dose, it cannot decide to
+    end below 70 mg/dL. Returns the dose and how much was taken off it.
+    """
+    units = max(0.0, float(units))
+    cut = 0.0
+    while units > 0 and summarize(curve(state, units, 0.0, parts))["min"] < floor:
+        units -= DOSE_STEP
+        cut += DOSE_STEP
+    return units, cut
+
+
+def scenarios(state, meal, settings, env=None, agent_U=None, agent_later=(0.0, 0)):
     """
     Three ways of dosing the same situation, each one with what the forecast says it leads to.
 
@@ -173,8 +265,8 @@ def scenarios(state, meal, settings, env=None):
     correction = (state["bg"] - float(settings["target"])) / state["isf"]
     standard = max(0.0, np.floor((meal_u + correction - iob) / DOSE_STEP) * DOSE_STEP)
 
-    def make(name, detail, units, delay, meal_delay=0.0):
-        points = curve(state, units, delay, parts, meal_delay=meal_delay)
+    def make(name, detail, units, delay, meal_delay=0.0, extra_doses=()):
+        points = curve(state, units, delay, parts, meal_delay=meal_delay, extra_doses=extra_doses)
         s = summarize(points)
         warning = None
         if s["min"] < HYPO_FLOOR:
@@ -184,6 +276,8 @@ def scenarios(state, meal, settings, env=None):
             warning = "predicted to go over 250 mg/dL"
         return {"name": name, "detail": detail, "dose_U": round(float(units), 2),
                 "delay_min": delay, "meal_delay_min": meal_delay,
+                "later_U": round(float(sum(d["units"] for d in extra_doses)), 2),
+                "later_min": int(extra_doses[0]["delay"]) if extra_doses else 0,
                 "summary": s, "points": points, "warning": warning}
 
     prudent = standard
@@ -192,22 +286,44 @@ def scenarios(state, meal, settings, env=None):
     cut = prudent < standard
     if not cut:
         prudent = max(0.0, standard - DOSE_STEP)      # keep the three options distinct
-    out = [make("Prudent",
-                "the largest dose that stays above 85 mg/dL" if cut
-                else "half a unit less: a softer landing, a higher peak", prudent, 0),
-           make("Standard", "carbs / ratio + correction - insulin on board", standard, 0)]
-    if has_meal:
-        out.append(make("Pre-bolus", "the same dose, with the meal 15 minutes later",
-                        standard, 0, meal_delay=15))
+
+    out = []
+    agent_cut = 0.0
+    if agent_U is not None:
+        # The agent decides the dose; the forecast only stops it from ending below 70 mg/dL
+        safe_dose, agent_cut = clip_to_safe(state, agent_U, parts)
+        later_U, later_min = float(agent_later[0] or 0), int(agent_later[1] or 0)
+        detail = "the trained agent's own decision"
+        if later_U:
+            detail += f", plus {later_U:g} U in {later_min / 60:.1f} h for the fat and protein"
+        if agent_cut:
+            detail += f", cut by {agent_cut:g} U to stay above {HYPO_FLOOR:.0f} mg/dL"
+        later_doses = [{"units": later_U, "delay": later_min}] if later_U else ()
+        out.append(make("Agent", detail, safe_dose, 0, extra_doses=later_doses))
+
+    out += [make("Prudent",
+                 "the largest dose that stays above 85 mg/dL" if cut
+                 else "half a unit less: a softer landing, a higher peak", prudent, 0),
+            make("Standard", "carbs / ratio + correction - insulin on board", standard, 0)]
+    if agent_U is None:
+        if has_meal:
+            out.append(make("Pre-bolus", "the same dose, with the meal 15 minutes later",
+                            standard, 0, meal_delay=15))
+        else:
+            out.append(make("Firmer", "half a unit more than the correction", standard + DOSE_STEP, 0))
+
+    if agent_U is not None:
+        # The agent is the suggestion unless its own forecast refuses it
+        best = 0 if out[0]["summary"]["min"] >= HYPO_FLOOR else 1
     else:
-        out.append(make("Firmer", "half a unit more than the correction", standard + DOSE_STEP, 0))
+        safe = [i for i, sc in enumerate(out) if sc["summary"]["min"] >= HYPO_FLOOR]
+        best = min(safe, key=lambda i: (out[i]["summary"]["max"], out[i]["dose_U"])) if safe else 0
+    return {"list": out, "best": best, "standard_U": float(standard), "iob_U": round(iob, 2),
+            "decided_by": "agent" if agent_U is not None and best == 0 else "forecast",
+            "agent_cut_U": float(agent_cut)}
 
-    safe = [i for i, sc in enumerate(out) if sc["summary"]["min"] >= HYPO_FLOOR]
-    best = min(safe, key=lambda i: (out[i]["summary"]["max"], out[i]["dose_U"])) if safe else 0
-    return {"list": out, "best": best, "standard_U": float(standard), "iob_U": round(iob, 2)}
 
-
-def suggestion(state, settings, points=None):
+def suggestion(state, settings, points=None, agent_U=None):
     """
     What to do right now with nothing else happening, or None when there is nothing to do.
 
@@ -232,14 +348,29 @@ def suggestion(state, settings, points=None):
                            f"{s['min']:.0f} mg/dL{timing}.",
                 "predicted": s["min"], "summary": s}
 
+    delay = state.get("insulin_delay_min", 0.0)
+    if DELAY_ACTS and s["max"] > HIGH_THRESHOLD and state["bg"] > 140 and delay >= 15:
+        # The glucose has not come down yet, but the replay says the insulin is running late, not
+        # missing. Suggesting more here is how two doses end up stacked into one low.
+        return {"kind": "wait", "amount": 0.0, "decided_by": "delay",
+                "message": f"No insulin: the dose already given looks about {delay:.0f} minutes "
+                           f"late, not missing. Glucose should start falling on its own.",
+                "predicted": s["max"], "summary": s, "delay_min": delay}
+
     if s["max"] > HIGH_THRESHOLD and state["bg"] > 140:
         iob = sum(b["dose"] * float(insulin_on_board(b["age"], state["insulin_peak"]))
                   for b in state["boluses"])
         # The dose is the ordinary correction on the value measured NOW, not on the predicted one:
         # the forecast decides WHETHER to say something, the clinical formula decides how much.
         # Correcting a predicted peak would stack a dose on top of a rise that has not happened.
-        needed = max(0.0, np.floor(((state["bg"] - float(settings["target"])) / state["isf"] - iob)
-                                   / DOSE_STEP) * DOSE_STEP)
+        clinical = max(0.0, np.floor(((state["bg"] - float(settings["target"])) / state["isf"] - iob)
+                                     / DOSE_STEP) * DOSE_STEP)
+        source = "calculator"
+        needed = clinical
+        if agent_U is not None and agent_U > 0:
+            # The agent decides the correction as well; the envelope below still applies to it
+            needed, _ = clip_to_safe(state, agent_U, ())
+            source = "agent"
         if needed < MIN_UNITS:
             return None
         after = summarize(curve(state, needed))
@@ -247,11 +378,28 @@ def suggestion(state, settings, points=None):
             return None
         when = s["first_above_180"]
         timing = f" in about {when:.0f} minutes" if when else ""
-        return {"kind": "insulin", "amount": float(needed),
+        return {"kind": "insulin", "amount": float(needed), "decided_by": source,
+                "agent_U": None if agent_U is None else float(agent_U),
+                "calculator_U": float(clinical),
                 "message": f"Insulin: about {needed:.1f} U. Glucose is predicted to reach "
-                           f"{s['max']:.0f} mg/dL{timing}.",
+                           f"{s['max']:.0f} mg/dL{timing}."
+                           + (f" The agent asks for {needed:.1f} U, the calculator for "
+                              f"{clinical:.1f} U." if source == "agent" and needed != clinical else ""),
                 "predicted": s["max"], "summary": s, "after": after}
     return None
+
+
+def recent_history(points, now, minutes_ago):
+    """The last hour and a half of glucose, oldest first, as the delay estimator wants it."""
+    out = []
+    for p in points:
+        try:
+            age = minutes_ago(datetime.fromisoformat(p["t"]), now)
+        except (KeyError, ValueError, TypeError):
+            continue
+        if 0 <= age <= DELAY_WINDOW_MIN:
+            out.append({"min": float(age), "mgdl": float(p["mgdl"])})
+    return sorted(out, key=lambda p: -p["min"])
 
 
 def watch(current, points_history, events, settings, now=None, exercise_soon=False):
@@ -276,10 +424,23 @@ def watch(current, points_history, events, settings, now=None, exercise_soon=Fal
 
     env = Gluco_env()
     boluses, meals, _ = bolus.active_events(events, now, env.insulin_peak)
-    state = build_state(bg, trend, boluses, meals, settings, exercise_soon, env)
+    history = recent_history(points_history, now, bolus.minutes_ago)
+    state = build_state(bg, trend, boluses, meals, settings, exercise_soon, env, history)
     points = curve(state)
     out = {"forecast": points, "summary": summarize(points), "trend_mgdl_h": round(trend),
-           "reading_age_min": round(age), "stale": age > 15}
+           "reading_age_min": round(age), "stale": age > 15,
+           "insulin_delay_min": state["insulin_delay_min"]}
     if age <= 20:                       # an old reading is not worth advising on
-        out["suggestion"] = suggestion(state, settings, points)
+        # Ask the agent what it would inject right now, with no meal announced. If it cannot be
+        # loaded (no stable_baselines3, no saved agent) the clinical formula decides instead.
+        agent_U = None
+        try:
+            empty = dict.fromkeys(("carbs_g", "sugars_g", "protein_g", "fat_g", "fiber_g"), 0.0)
+            ag = bolus.agent_advice(empty, bg, trend, boluses, meals, now, settings)
+            agent_U = ag["dose_U"]
+            out["agent"] = {"dose_U": ag["dose_U"], "sugar_g": ag["sugar_g"],
+                            "outside_training": ag["outside_training"]}
+        except Exception as e:
+            out["agent"] = {"error": str(e)}
+        out["suggestion"] = suggestion(state, settings, points, agent_U)
     return out

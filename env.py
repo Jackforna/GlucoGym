@@ -131,11 +131,16 @@ class Gluco_env(gym.Env):
         self.ISF = 40.0
         # CR: 1 g of carbohydrates raises glucose by 2.3 mg/dL
         self.CR_factor = 2.3
-        # Minutes to peak action of rapid-acting insulin (not observed by the agent)
+        # Minutes to peak action of rapid-acting insulin (not observed by the agent), and how long
+        # it goes on acting. Both are patient parameters: insulin_curve.py fits them on real data.
         self.insulin_peak = 75.0
-        # Ranges of the virtual patients sampled at every reset
-        self.ISF_range = (25.0, 60.0)
-        self.CR_range = (1.6, 3.2)
+        self.insulin_duration = 360.0
+        # Ranges of the virtual patients sampled at every reset. They have to contain the real
+        # patient the agent will be asked about: fitted on 18 days of Libre data, he has ISF 20.5
+        # and CR_factor 1.0, that is below the bottom of the ranges used until now (25 and 1.6).
+        # An agent that has never seen a patient this resistant can only extrapolate on him.
+        self.ISF_range = (15.0, 60.0)
+        self.CR_range = (0.8, 3.2)
         self.insulin_peak_range = (60.0, 90.0)
 
         # --- PARAMETERS TO CALIBRATE WITH REAL DATA (load_libre.py and compare_sim.py) ---
@@ -389,8 +394,10 @@ class Gluco_env(gym.Env):
 
     def _start_meal(self, m):
         m['started'] = True
-        carb_ratio = m['est_carbs'] / m['carbs']
-        fpu_ratio = m['est_fpu'] / m['fpu']
+        # A meal can legitimately have no carbohydrates (meat and cheese) or no fat and protein,
+        # and the ratio between the estimate and the truth is then meaningless: 1.0, no error.
+        carb_ratio = m['est_carbs'] / m['carbs'] if m['carbs'] else 1.0
+        fpu_ratio = m['est_fpu'] / m['fpu'] if m['fpu'] else 1.0
         for _, grams, theta, kind in self.meal_components(m['carbs'], m['sugars'], m['protein'], m['fat'], m['fiber']):
             # The patient only knows the grams with the error of their own estimate
             est = grams * (fpu_ratio if kind == 'fpu' else carb_ratio)
@@ -429,7 +436,8 @@ class Gluco_env(gym.Env):
             # Vectorized over all boluses at once (with the pump there can be dozens)
             doses = np.array([b['dose'] for b in self.active_boluses])
             ages = np.array([b['age'] for b in self.active_boluses])
-            frac = insulin_on_board(ages, self.insulin_peak) - insulin_on_board(ages + DT, self.insulin_peak)
+            frac = (insulin_on_board(ages, self.insulin_peak, self.insulin_duration)
+                    - insulin_on_board(ages + DT, self.insulin_peak, self.insulin_duration))
             drop = float(np.dot(doses, frac)) * isf_eff
             for b in self.active_boluses:
                 b['age'] += DT
@@ -650,7 +658,7 @@ class Gluco_env(gym.Env):
             return 0
         doses = np.array([b['dose'] for b in self.active_boluses])
         ages = np.array([b['age'] for b in self.active_boluses])
-        return float(np.dot(doses, insulin_on_board(ages, self.insulin_peak)))
+        return float(np.dot(doses, insulin_on_board(ages, self.insulin_peak, self.insulin_duration)))
 
     def _cob(self, kind='carbs', estimated=False):
         key = 'est_grams' if estimated else 'grams'

@@ -41,6 +41,8 @@ def make_env(args, seed=0):
                             exercise=args.exercise)
             isf, cr = patient_parameters(args)
             env.ISF, env.CR_factor = isf, cr
+            if args.shield_penalty is not None:
+                env.shield_penalty = args.shield_penalty
             if args.randomize:
                 # The parameters fitted to the data are uncertain: insulin and meals almost always
                 # happen together in the log, so least squares cannot separate them well. Training
@@ -102,6 +104,13 @@ def main():
                         help="with --baseline: a different virtual patient at every episode, "
                              "around the parameters fitted to the data")
     parser.add_argument("--eval-days", type=float, default=30)
+    parser.add_argument("--ent-coef", type=float, default=0.0,
+                        help="PPO entropy bonus (default 0). 0.005-0.02 stops the policy from "
+                             "collapsing onto a couple of doses")
+    parser.add_argument("--shield-penalty", type=float, default=None,
+                        help="reward penalty each time the safety shield has to change the action "
+                             "(env.py default 0.5). Raising it forces the agent to find the dose "
+                             "itself instead of asking for the maximum and letting the shield cut it")
     parser.add_argument("--exercise", action="store_true",
                         help="env.py with training sessions (two more observations: agents trained "
                              "without it cannot be loaded)")
@@ -131,7 +140,11 @@ def main():
 
     # gamma: with decisions every 5 to 60 minutes, 0.995 keeps about 3 hours of look-ahead,
     # which is roughly how long insulin acts
-    model = PPO("MlpPolicy", venv, verbose=1, seed=0, gamma=0.995, n_steps=512, batch_size=256)
+    # ent_coef: with the default 0 the policy collapses onto two or three doses out of the 41 it
+    # could choose (agent_backtest.py prints which ones it actually uses). A small entropy bonus
+    # keeps it exploring the half units in between.
+    model = PPO("MlpPolicy", venv, verbose=1, seed=0, gamma=0.995, n_steps=512, batch_size=256,
+                ent_coef=args.ent_coef)
     t0 = time.time()
     model.learn(total_timesteps=args.steps, progress_bar=False)
     dt = time.time() - t0
