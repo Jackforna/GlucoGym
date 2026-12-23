@@ -167,9 +167,14 @@ def garmin_features(index, folder=GARMIN_DIR):
     acts = load_activities(folder)
     load = np.zeros(len(index), dtype=float)
     now = np.zeros(len(index), dtype=float)
-    minutes = index.view("int64") / 60e9
+    # Minutes since the epoch, on both sides. Not index.view("int64") against Timestamp.value:
+    # the view follows the index's own resolution (pandas builds us or s indexes as readily as ns)
+    # while .value is always nanoseconds, so the two differ by a factor of 1000 whenever the index
+    # is not ns. Nothing raises: age_h comes out hugely negative, no sample counts as "after" the
+    # workout, and every training column silently reads zero.
+    minutes = (index - pd.Timestamp(0)).total_seconds().to_numpy() / 60
     for _, a in acts.iterrows():
-        t0 = a["start"].value / 60e9
+        t0 = (a["start"] - pd.Timestamp(0)).total_seconds() / 60
         age_h = (minutes - t0) / 60
         after = age_h >= 0
         load[after] += (a["minutes"] / 60) * np.exp(-age_h[after] / TRAINING_TAU_H)
