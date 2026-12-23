@@ -30,6 +30,10 @@ from datetime import datetime
 
 import numpy as np
 
+if __package__ in (None, ""):      # launched as a file path instead of with -m
+    import os as _os, sys as _sys       # the repository root is not on sys.path then, so add it
+    _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
 from glucogym.env import DT, Gluco_env, absorbed_fraction, insulin_on_board
 
 HORIZON_MIN = 180.0          # how far ahead the forecast goes

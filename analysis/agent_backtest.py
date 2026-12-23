@@ -36,6 +36,10 @@ import torch        # before numpy/pandas: on Windows c10.dll must be loaded fir
 import numpy as np
 import pandas as pd
 
+if __package__ in (None, ""):      # launched as a file path instead of with -m
+    import os as _os, sys as _sys       # the repository root is not on sys.path then, so add it
+    _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
 import glucogym.bolus as bolus
 import glucogym.forecast as forecast
 from data_io.dataset import load_events
