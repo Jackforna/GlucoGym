@@ -33,13 +33,13 @@ import argparse
 import numpy as np
 import pandas as pd
 
-from dataset import load_events
-from env import Gluco_env
-from finetune import event_table
-from finetune_residual import HORIZON_STEPS, physiology_terms
-from isf_by_day import MIN_INSULIN, MIN_POINTS, fit_isf_one_day
-from isf_by_time import half_split_noise
-from load_libre import GLUCOSE_FILE, load_libre
+from data_io.dataset import load_events
+from glucogym.env import Gluco_env
+from training.finetune import event_table
+from training.finetune_residual import HORIZON_STEPS, physiology_terms
+from analysis.isf_by_day import MIN_INSULIN, MIN_POINTS, fit_isf_one_day
+from analysis.isf_by_time import half_split_noise
+from data_io.load_libre import GLUCOSE_FILE, load_libre
 
 MIN_MEAL_CARBS = 5.0         # below this a row is not a meal for the purpose of "have you eaten"
 AFTER_MEAL_H = 5.0           # how long a meal's steps are attributed to it
@@ -77,7 +77,7 @@ def main():
     df, complete = event_table(glucose, ev)
     carb_term, insulin_term = physiology_terms(df, ev, env)
     cgm = df["cgm"].to_numpy(dtype=np.float32)
-    from finetune_residual import fit_parameters
+    from training.finetune_residual import fit_parameters
     _, (cr, isf_all), n_all = fit_parameters(df, carb_term, insulin_term)
     print(f"{len(complete)} complete days, whole log ISF {isf_all:.1f}, CR {cr:.2f}\n")
 

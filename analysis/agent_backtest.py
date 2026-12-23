@@ -36,13 +36,14 @@ import torch        # before numpy/pandas: on Windows c10.dll must be loaded fir
 import numpy as np
 import pandas as pd
 
-import bolus
-import forecast
-from dataset import load_events
-from env import DT, Gluco_env
-from load_libre import GLUCOSE_FILE, load_libre
+import glucogym.bolus as bolus
+import glucogym.forecast as forecast
+from data_io.dataset import load_events
+from glucogym.env import DT, Gluco_env
+from data_io.load_libre import GLUCOSE_FILE, load_libre
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+# The agents and data/ are at the repository root, one folder above analysis/
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WINDOW_H = 4.0          # hours looked at after each meal
 TIR = (70.0, 180.0)
 
@@ -92,7 +93,7 @@ def ideal_dose(state, parts, hi=25.0):
 
 
 def agent_names():
-    return sorted(f[:-4] for f in os.listdir(HERE) if f.startswith("ppo") and f.endswith(".zip"))
+    return sorted(f[:-4] for f in os.listdir(ROOT) if f.startswith("ppo") and f.endswith(".zip"))
 
 
 def trend_at(glucose, when):
@@ -133,7 +134,7 @@ def events_before(ev, when, hours=12):
 
 def replay(ev, glucose, settings, name):
     """One row per meal: what was taken, what the calculator says, what the agent says."""
-    bolus.MODEL = os.path.join(HERE, name)
+    bolus.MODEL = os.path.join(ROOT, name)
     bolus._agent = None                      # the module caches one agent: drop it when switching
     env_peak = Gluco_env().insulin_peak
     rows = []
@@ -224,7 +225,7 @@ def summarize(t, name):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--agent", action="append", help="agent to test, without .zip (default: all of them)")
-    p.add_argument("--events", default=os.path.join(HERE, "data", "events.csv"))
+    p.add_argument("--events", default=os.path.join(ROOT, "data", "events.csv"))
     p.add_argument("--csv", help="write one row per meal to this file")
     args = p.parse_args()
 
@@ -234,7 +235,7 @@ def main():
     print(f"Settings: CR {settings['carb_ratio']} g/U · ISF {settings['isf']} mg/dL per U · "
           f"target {settings['target']} mg/dL")
 
-    glucose, _ = load_libre(os.path.join(HERE, GLUCOSE_FILE))
+    glucose, _ = load_libre(os.path.join(ROOT, GLUCOSE_FILE))
     ev = load_events(args.events)
     print(f"{len(ev)} events, {len(glucose)} sensor readings "
           f"from {glucose.index.min():%d/%m} to {glucose.index.max():%d/%m}")

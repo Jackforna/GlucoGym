@@ -31,11 +31,11 @@ import argparse
 import numpy as np
 import pandas as pd
 
-from dataset import load_events
-from env import Gluco_env
-from finetune import event_table
-from finetune_residual import HORIZON_STEPS, fit_parameters, physiology_terms
-from load_libre import GLUCOSE_FILE, load_libre
+from data_io.dataset import load_events
+from glucogym.env import Gluco_env
+from training.finetune import event_table
+from training.finetune_residual import HORIZON_STEPS, fit_parameters, physiology_terms
+from data_io.load_libre import GLUCOSE_FILE, load_libre
 
 DEFAULT_PEAKS = (55, 65, 75, 90, 105, 120, 140)
 DEFAULT_DURATIONS = (300, 360, 420, 480, 540)

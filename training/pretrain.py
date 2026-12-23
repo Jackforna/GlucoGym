@@ -29,8 +29,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from env import DT
-from load_libre import GLUCOSE_FILE, load_libre
+from glucogym.env import DT
+from data_io.load_libre import GLUCOSE_FILE, load_libre
 
 HISTORY_H = 6               # hours of past sensor data given to the model
 HORIZON_H = 2               # hours predicted

@@ -30,14 +30,14 @@ import os
 import numpy as np
 import pandas as pd
 
-import bolus
-import forecast
-from agent_backtest import events_before, glucose_at, trend_at
-from dataset import load_events
-from env import Gluco_env
-from load_libre import GLUCOSE_FILE, load_libre
+import glucogym.bolus as bolus
+import glucogym.forecast as forecast
+from analysis.agent_backtest import events_before, glucose_at, trend_at
+from data_io.dataset import load_events
+from glucogym.env import Gluco_env
+from data_io.load_libre import GLUCOSE_FILE, load_libre
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_AFTER = (60, 90, 120)
 MIN_DOSE = 1.0
 LOOK_AHEAD_H = 2.0
@@ -47,7 +47,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("libre_csv", nargs="?", default=GLUCOSE_FILE)
-    p.add_argument("--events", default=os.path.join(HERE, "data", "events.csv"))
+    p.add_argument("--events", default=os.path.join(ROOT, "data", "events.csv"))
     p.add_argument("--after", default=",".join(str(x) for x in DEFAULT_AFTER))
     p.add_argument("--out")
     args = p.parse_args()

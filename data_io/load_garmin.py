@@ -236,7 +236,7 @@ def main():
 
     # What the data says about the glucose, on the days where both exist
     try:
-        from load_libre import GLUCOSE_FILE, load_libre
+        from data_io.load_libre import GLUCOSE_FILE, load_libre
         glucose, _ = load_libre(GLUCOSE_FILE)
     except Exception as e:
         print(f"\n(no glucose data: {e})")

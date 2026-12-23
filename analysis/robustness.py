@@ -23,8 +23,8 @@ import argparse
 
 import numpy as np
 
-from env import MINUTES_PER_DAY, DT, Gluco_env, load_agent
-from model_env import rollout
+from glucogym.env import MINUTES_PER_DAY, DT, Gluco_env, load_agent
+from glucogym.model_env import rollout
 
 GRAMS_PER_UNIT = 20.0        # carbohydrate ratio kept fixed: only the sensitivity changes
 

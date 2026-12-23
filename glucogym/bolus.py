@@ -27,11 +27,13 @@ from datetime import datetime
 
 import numpy as np
 
-from env import DT, Gluco_env, absorbed_fraction, insulin_on_board
+from glucogym.env import DT, Gluco_env, absorbed_fraction, insulin_on_board
 
+# The package lives one folder below the repository root, where data/ and the agents are
 HERE = os.path.dirname(os.path.abspath(__file__))
-SETTINGS = os.path.join(HERE, "data", "settings.json")
-MODEL = os.path.join(HERE, "ppo_tight2")  # the agent the page asks; see agent_backtest.py
+ROOT = os.path.dirname(HERE)
+SETTINGS = os.path.join(ROOT, "data", "settings.json")
+MODEL = os.path.join(ROOT, "ppo_tight2")  # the agent the page asks; see agent_backtest.py
 DOSE_STEP = 0.5            # pens: half units
 LOW_BG = 70.0              # mg/dL: below this, no insulin
 CAUTION_BG = 90.0          # mg/dL: below this, the shield blocks insulin in the simulator too
@@ -96,7 +98,7 @@ def standard_calculator(meal, bg, iob, s):
 def get_agent():
     global _agent
     if _agent is None:
-        from env import load_agent        # needs stable_baselines3: only loaded when used
+        from glucogym.env import load_agent        # needs stable_baselines3: only loaded when used
         _agent = load_agent(MODEL, Gluco_env())
     return _agent
 
@@ -283,7 +285,7 @@ def advice(meal, current, points, events, minutes_to_meal=0, exercise_soon=False
         out["agent"] = {"error": str(e)}
 
     try:
-        import forecast
+        import glucogym.forecast as forecast
         history = forecast.recent_history(points, now, minutes_ago)
         state = forecast.build_state(bg, trend, boluses, meals, s, exercise_soon, env, history)
         out["insulin_delay_min"] = state["insulin_delay_min"]

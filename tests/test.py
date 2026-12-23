@@ -1,5 +1,5 @@
 import numpy as np
-from env import Gluco_env, load_agent
+from glucogym.env import Gluco_env, load_agent
 import matplotlib.pyplot as plt
 
 # Load the saved model

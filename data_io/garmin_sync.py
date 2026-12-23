@@ -39,11 +39,12 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-GARMIN_DIR = HERE / "data" / "garmin"
+# data/ is at the repository root, one folder above data_io/
+ROOT = Path(__file__).resolve().parent.parent
+GARMIN_DIR = ROOT / "data" / "garmin"
 # The key lives outside the repository: data/ is gitignored and this one is public.
-CREDENTIALS = HERE / "data" / "garmin_api.json"
-TOKEN_CACHE = HERE / "data" / "garmin_token.json"
+CREDENTIALS = ROOT / "data" / "garmin_api.json"
+TOKEN_CACHE = ROOT / "data" / "garmin_token.json"
 
 API = "https://apis.garmin.com"
 TOKEN_URL = "https://connectapi.garmin.com/oauth-service/oauth/token"
@@ -278,7 +279,7 @@ def main():
 
     # The point of the translation is that load_garmin.py keeps working, so check that it does
     try:
-        from load_garmin import load_activities, load_daily, load_sleep
+        from data_io.load_garmin import load_activities, load_daily, load_sleep
         for label, frame in (("sleep", load_sleep(args.out)), ("daily", load_daily(args.out)),
                              ("activities", load_activities(args.out))):
             print(f"  load_garmin reads {len(frame):4d} rows of {label}")

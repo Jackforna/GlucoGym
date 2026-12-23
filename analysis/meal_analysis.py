@@ -18,7 +18,7 @@ import pandas as pd
 import matplotlib
 import matplotlib.pyplot as plt
 
-from env import Gluco_env, absorbed_fraction
+from glucogym.env import Gluco_env, absorbed_fraction
 
 DT = 5
 HOURS = 8

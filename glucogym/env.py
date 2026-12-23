@@ -58,7 +58,9 @@ class Gluco_env(gym.Env):
         # Over 3 seeds the original version gave better and more stable results (92.7% ± 0.8 vs 87.9% ± 4.8)
         self.predictive_carbs = predictive_carbs
         # "shaped": original reward of the project; "risk": glycemic risk index;
-        # "tight": like "shaped" but centred on the tight range 70-140 (rewards lower peaks more)
+        # "tight": like "shaped" but centred on the tight range 70-140 (rewards lower peaks more);
+        # "safe": like "tight", with the hypo penalty raised to three times the hyper one;
+        # "meal": the glucose reward is paid once per meal, on the whole six-hour curve
         self.reward_type = reward_type
         # Safety shield (Safe RL, "shielding"): corrects dangerous actions before applying them.
         # Uses only information the patient knows (sensor, insulin on board, estimated carbs).
@@ -80,11 +82,42 @@ class Gluco_env(gym.Env):
             min_dose = 1.0 if self.pen_mode else 0.1
         self.min_dose = min_dose         # U: smaller doses are not given
         self.injection_cost = 1.0 if self.pen_mode else 0.1  # cost of each bolus in the reward
+        # Weight of the hypo penalty for reward_type "safe", per mg/dL below 70 per hour. At 0.2 it
+        # is the old value and a glucose of 250 costs more than one of 50; at 0.6 a hypo weighs three
+        # times a hyper of the same distance. Measured on the log, 0.6 cuts the meals whose forecast
+        # ends below 70 from 11 to 6 but collapses the policy onto four doses, so the useful value is
+        # probably between the two: sweep it with train_mb.py --hypo-weight.
+        self.hypo_weight = 0.6
+
+        # --- reward_type "meal": the dose is judged by the meal it covered, not step by step ---
+        # Every other reward here is a sum of instantaneous terms: each 5 minutes the agent is paid
+        # for where the glucose is right now. That is the wrong shape for the question being asked.
+        # A meal dose is ONE action whose consequence spreads over six hours, and the things that
+        # make it right or wrong - how high the peak went, whether it came back to target, whether
+        # it crashed at the fourth hour - are properties of the whole curve, not of any single point.
+        # Four reward variants were tried by moving weights around (hypo penalty 0.2 and 0.6, sugar
+        # free and sugar at 3.0) and none of them beat the clinical formula on the single dose,
+        # while the staged plan beat it under every one of them. That is the signature of a horizon
+        # problem, not of a calibration problem.
+        #
+        # So with "meal" the per-step glucose reward is suspended while a meal is being digested and
+        # paid once, when the window closes, on the shape of the curve the dose produced. Injection
+        # and sugar costs stay immediate, because those are consequences of the action itself.
+        self.meal_window_min = 360.0     # how long a meal is followed before its dose is judged
+        self.meal_window = None          # the window being accumulated, when there is one
+        self._pending_reward = 0.0       # score of a window closed deep inside the simulation
+
         self.basal_levels = [0.0, 0.5, 1.0, 1.5, 2.0]     # pump only: basal relative to normal
         # Sugar: at most one portion every 15 minutes (15-15 rule) and with a cost in the reward.
         # Without the cost the pump agent learns to give a lot of insulin and compensate it with sugar.
         self.sugar_min_gap = 15.0        # minutes between two sugar portions
-        self.sugar_cost = 0.0 if self.pen_mode else 0.5  # cost per 15 g portion (only needed for the pump)
+        # Cost of a 15 g rescue in the reward. It used to be 0.0 in pen mode, "only needed for the
+        # pump", and that was the largest hole in this reward: with sugar free, an agent can dose
+        # insulin far too high and then buy its way out of every hypoglycaemia it creates, which
+        # scores perfectly and is the worst possible strategy for a real person. Trained that way an
+        # agent reached TIR 100% in the simulator while eating 24 g of sugar a day. A rescue is not
+        # free for the patient and must not be free here: the cost applies to the pen as well.
+        self.sugar_cost = 0.5
         self.shield_min_bg = 90.0        # mg/dL: no insulin below this glucose
         self.shield_falling_bg = 120.0   # mg/dL: no insulin below this glucose if it is falling fast
         self.shield_margin = 1.0         # U: margin above the insulin needed for carbs and correction
@@ -418,6 +451,9 @@ class Gluco_env(gym.Env):
                 event = True
             if m['time'] <= now and not m['started']:
                 self._start_meal(m)
+                # _simulate_5min has no reward of its own, so the window that closes because a new
+                # meal begins parks its score here and step() collects it.
+                self._pending_reward += self._open_meal_window()
                 event = True
         while self.next_meal_idx < len(self.meals) and self.meals[self.next_meal_idx]['started']:
             self.next_meal_idx += 1
@@ -530,6 +566,8 @@ class Gluco_env(gym.Env):
         if shield_active:
             reward -= self.shield_penalty  # the agent learns not to need the shield
         terminated = False
+        reward += self._pending_reward
+        self._pending_reward = 0.0
         glucose_trace, cgm_trace, minute_trace = [], [], []
         elapsed = 0
         while True:
@@ -545,7 +583,23 @@ class Gluco_env(gym.Env):
                 terminated = True
                 reward = -100.0
                 break
-            reward += self._calculate_reward(self.gluco_level, self._trend_per_hour(), self._iob()) * DT / 60
+            # Inside a meal window the glucose is recorded, not paid for: the whole curve is
+            # settled in one go when the window closes, which is the only place the shape of the
+            # excursion can be seen. The test is made BEFORE the window may close in this very
+            # iteration, so these five minutes are never paid twice.
+            digesting = self.meal_window is not None
+            if digesting:
+                w = self.meal_window
+                w["minutes"] += DT
+                w["samples"].append(float(self.gluco_level))
+                w["peak"] = max(w["peak"], float(self.gluco_level))
+                if w["minutes"] >= self.meal_window_min:
+                    reward += self._close_meal_window()
+            else:
+                reward += self._calculate_reward(self.gluco_level, self._trend_per_hour(),
+                                                 self._iob()) * DT / 60
+            reward += self._pending_reward
+            self._pending_reward = 0.0
             if elapsed >= self.next_interval or event or self.t >= self.episode_minutes:
                 break
 
@@ -614,6 +668,31 @@ class Gluco_env(gym.Env):
     # Reward
     # ------------------------------------------------------------------
 
+    def _open_meal_window(self):
+        """Start following a meal, closing the previous window first if one is still open."""
+        if self.reward_type != "meal":
+            return 0.0
+        carried = self._close_meal_window()
+        self.meal_window = {"start_bg": float(self.gluco_level), "minutes": 0.0, "samples": [],
+                            "peak": float(self.gluco_level)}
+        return carried
+
+    def _close_meal_window(self):
+        """Score the window that just ended, on the curve as a whole. Returns the reward."""
+        w, self.meal_window = self.meal_window, None
+        if not w or not w["samples"]:
+            return 0.0
+        v = np.array(w["samples"], dtype=np.float64)
+        hours = max(w["minutes"] / 60.0, 1e-6)
+        tir = float(np.mean((v >= 70) & (v <= 180)))
+        low = float(np.mean(v < 70))
+        # Scaled to the per-step reward it replaces: a perfect six hours is worth 2.0 an hour, the
+        # same as sitting at target, so switching reward type does not rescale the whole problem.
+        r = hours * (2.0 * tir - 6.0 * low)
+        r -= max(0.0, w["peak"] - 180.0) * 0.02      # the peak is charged once, not once per step
+        r -= abs(float(v[-1]) - 110.0) / 20.0        # and where the dose left the patient
+        return float(r)
+
     def _calculate_reward(self, bg, trend, iob):
         # Reward per hour: it is multiplied by the step length (5 minutes = 1/12)
         if self.reward_type == "risk":
@@ -623,7 +702,7 @@ class Gluco_env(gym.Env):
 
         # Clinical goal: Time in Range (70-180), optimum 110.
         # With "tight" the goal is the tight range 70-140: narrower bell and penalty already above 140
-        tight = self.reward_type == "tight"
+        tight = self.reward_type in ("tight", "safe")
         width, hyper_from = (30.0, 140.0) if tight else (50.0, 180.0)
 
         # 1. Distance from target (Gaussian)
@@ -631,8 +710,22 @@ class Gluco_env(gym.Env):
         r = np.exp(- (error / width)**2) * 2.0 # Max +2
 
         # 2. Hypo/hyper penalty
+        #
+        # The weights below are not interchangeable, and the first version of this reward had them
+        # the wrong way round. With hypo at 0.2 and hyper at 0.05, a glucose of 50 mg/dL costs
+        # (70-50)*0.2 = 4.0 per hour while a glucose of 250 costs (250-140)*0.05 = 5.5: the agent was
+        # punished MORE for an afternoon at 250 than for a hypoglycaemia at 50, and only below 40 did
+        # the two level out. That is backwards, it is the opposite of the 3-to-1 that ideal_dose uses
+        # to judge the result, and it is enough on its own to explain an agent that doses high: in
+        # the simulator, overshooting was the cheaper mistake.
+        #
+        # "safe" keeps the tight range of "tight" and fixes the asymmetry: a hypoglycaemia of a given
+        # depth below 70 weighs three times what the same distance above the hyper threshold weighs,
+        # which is the usual clinical trade-off. The old weights are left on "shaped" and "tight" so
+        # that the agents already trained with them stay reproducible.
+        hypo_w = self.hypo_weight if self.reward_type == "safe" else 0.2
         if bg < 70:
-            r -= (70 - bg) * 0.2 # Hypo heavily penalized
+            r -= (70 - bg) * hypo_w
         if bg > hyper_from:
             r -= (bg - hyper_from) * 0.05 # Hyper penalized linearly
 
