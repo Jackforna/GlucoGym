@@ -21,8 +21,8 @@ import matplotlib
 import matplotlib.pyplot as plt
 from scipy.stats import wasserstein_distance
 
-from env import Gluco_env, load_agent
-from load_libre import load_libre
+from glucogym.env import Gluco_env, load_agent
+from data_io.load_libre import load_libre
 
 LAGS = range(1, 25)
 

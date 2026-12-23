@@ -1,5 +1,5 @@
 import numpy as np
-from env import Gluco_env
+from glucogym.env import Gluco_env
 from stable_baselines3 import PPO
 import matplotlib.pyplot as plt
 from stable_baselines3.common.env_checker import check_env

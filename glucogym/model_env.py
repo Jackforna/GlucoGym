@@ -41,12 +41,12 @@ import numpy as np
 import pandas as pd
 from gymnasium import spaces
 
-from env import DT, MINUTES_PER_DAY, Gluco_env, absorbed_fraction, insulin_on_board
-from finetune import EVENT_FEATURES, event_table
-from load_garmin import GARMIN_DIR, GARMIN_FEATURES, garmin_features
-from load_libre import GLUCOSE_FILE, load_libre
-from dataset import load_events
-from pretrain import FEATURES as SENSOR_FEATURES, GlucoseLSTM, HISTORY_H, HORIZON_H, SCALE
+from glucogym.env import DT, MINUTES_PER_DAY, Gluco_env, absorbed_fraction, insulin_on_board
+from training.finetune import EVENT_FEATURES, event_table
+from data_io.load_garmin import GARMIN_DIR, GARMIN_FEATURES, garmin_features
+from data_io.load_libre import GLUCOSE_FILE, load_libre
+from data_io.dataset import load_events
+from training.pretrain import FEATURES as SENSOR_FEATURES, GlucoseLSTM, HISTORY_H, HORIZON_H, SCALE
 
 HISTORY_STEPS = HISTORY_H * 60 // DT      # 72 steps = 6 hours of history, the model input
 HORIZON_STEPS = HORIZON_H * 60 // DT      # 24 steps = 2 hours, what the model forecasts at once
@@ -493,7 +493,7 @@ def main():
     show("no insulin, no sugar", rollout(env, lambda o: np.array([0, 0]), steps))
     show("random actions", rollout(env, lambda o: env.action_space.sample(), steps))
     if args.agent:
-        from env import load_agent
+        from glucogym.env import load_agent
         agent = load_agent(args.agent, env)
         r = rollout(env, lambda o: agent.predict(o, deterministic=True)[0], steps)
         show(f"agent {args.agent}", r)

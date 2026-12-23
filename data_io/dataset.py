@@ -38,8 +38,8 @@ import argparse
 import numpy as np
 import pandas as pd
 
-from env import DT, Gluco_env, absorbed_fraction, insulin_on_board
-from load_libre import GLUCOSE_FILE, load_libre
+from glucogym.env import DT, Gluco_env, absorbed_fraction, insulin_on_board
+from data_io.load_libre import GLUCOSE_FILE, load_libre
 
 MACRO = ["carbs_g", "sugars_g", "protein_g", "fat_g", "fiber_g"]
 EVENT_TYPES = {"meal", "bolus", "sugar", "basal", "activity", "note"}

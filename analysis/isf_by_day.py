@@ -38,12 +38,12 @@ import argparse
 import numpy as np
 import pandas as pd
 
-from dataset import load_events
-from env import DT, Gluco_env
-from finetune import event_table
-from finetune_residual import HORIZON_STEPS, fit_parameters, physiology_terms
-from load_garmin import GARMIN_DIR, GARMIN_FEATURES, load_activities, load_daily, load_sleep
-from load_libre import GLUCOSE_FILE, load_libre
+from data_io.dataset import load_events
+from glucogym.env import DT, Gluco_env
+from training.finetune import event_table
+from training.finetune_residual import HORIZON_STEPS, fit_parameters, physiology_terms
+from data_io.load_garmin import GARMIN_DIR, GARMIN_FEATURES, load_activities, load_daily, load_sleep
+from data_io.load_libre import GLUCOSE_FILE, load_libre
 
 MIN_POINTS = 2000        # fitted points needed before a day's ISF is believable
 MIN_INSULIN = 0.05       # mg/dL of insulin effect: below this the day says nothing about ISF

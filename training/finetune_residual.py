@@ -42,12 +42,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from dataset import load_events
-from env import DT, Gluco_env, absorbed_fraction, insulin_on_board
-from finetune import EVENT_FEATURES, event_table, finetune_one, from_pretrained, row
-from load_garmin import GARMIN_DIR, GARMIN_FEATURES, garmin_features
-from load_libre import GLUCOSE_FILE, load_libre
-from pretrain import FEATURES as SENSOR_FEATURES, GlucoseLSTM, HISTORY_H, HORIZON_H, REPORT_MIN, SCALE, errors, predict
+from data_io.dataset import load_events
+from glucogym.env import DT, Gluco_env, absorbed_fraction, insulin_on_board
+from training.finetune import EVENT_FEATURES, event_table, finetune_one, from_pretrained, row
+from data_io.load_garmin import GARMIN_DIR, GARMIN_FEATURES, garmin_features
+from data_io.load_libre import GLUCOSE_FILE, load_libre
+from training.pretrain import FEATURES as SENSOR_FEATURES, GlucoseLSTM, HISTORY_H, HORIZON_H, REPORT_MIN, SCALE, errors, predict
 
 HISTORY_STEPS = HISTORY_H * 60 // DT
 HORIZON_STEPS = HORIZON_H * 60 // DT

@@ -30,7 +30,7 @@ from datetime import datetime
 
 import numpy as np
 
-from env import DT, Gluco_env, absorbed_fraction, insulin_on_board
+from glucogym.env import DT, Gluco_env, absorbed_fraction, insulin_on_board
 
 HORIZON_MIN = 180.0          # how far ahead the forecast goes
 TREND_HALF_LIFE = 45.0       # minutes: how long the unexplained part of the trend keeps going
@@ -408,7 +408,7 @@ def watch(current, points_history, events, settings, now=None, exercise_soon=Fal
 
     Returns None when there is nothing to work with (no reading, or settings not filled in).
     """
-    import bolus
+    import glucogym.bolus as bolus
 
     if not current or not all(k in settings for k in ("carb_ratio", "isf", "target")):
         return None

@@ -24,8 +24,8 @@ import time
 
 import numpy as np
 
-from env import MINUTES_PER_DAY, DT, Gluco_env, load_agent
-from model_env import LSTMGlucoEnv, rollout, show
+from glucogym.env import MINUTES_PER_DAY, DT, Gluco_env, load_agent
+from glucogym.model_env import LSTMGlucoEnv, rollout, show
 
 # Range of virtual patients for --randomize, as a multiple of the parameters fitted to the data.
 # Wide upwards on the insulin sensitivity, because the fit is biased downwards.
@@ -41,6 +41,12 @@ def make_env(args, seed=0):
                             exercise=args.exercise)
             isf, cr = patient_parameters(args)
             env.ISF, env.CR_factor = isf, cr
+            if args.sugar_cost is not None:
+                env.sugar_cost = args.sugar_cost
+            if args.no_shield:
+                env.safety_shield = False
+            if args.hypo_weight is not None:
+                env.hypo_weight = args.hypo_weight
             if args.shield_penalty is not None:
                 env.shield_penalty = args.shield_penalty
             if args.randomize:
@@ -95,7 +101,7 @@ def main():
     parser.add_argument("--envs", type=int, default=4, help="environments in parallel")
     parser.add_argument("--rollout-hours", type=float, default=12)
     parser.add_argument("--lam", type=float, default=0.02, help="uncertainty penalty per mg/dL")
-    parser.add_argument("--reward", default="shaped", choices=["shaped", "risk", "tight"])
+    parser.add_argument("--reward", default="shaped", choices=["shaped", "risk", "tight", "safe", "meal"])
     parser.add_argument("--out", default="ppo_mb")
     parser.add_argument("--eval-only", help="only evaluate this saved agent")
     parser.add_argument("--baseline", action="store_true",
@@ -107,6 +113,15 @@ def main():
     parser.add_argument("--ent-coef", type=float, default=0.0,
                         help="PPO entropy bonus (default 0). 0.005-0.02 stops the policy from "
                              "collapsing onto a couple of doses")
+    parser.add_argument("--sugar-cost", type=float, default=None,
+                        help="reward cost of each 15 g rescue (default 0.5; 0 makes sugar free, "
+                             "which lets the agent overdose and rescue its way to a perfect score)")
+    parser.add_argument("--no-shield", action="store_true",
+                        help="train without the safety shield, so the agent lives with the doses it "
+                             "asks for instead of having them corrected")
+    parser.add_argument("--hypo-weight", type=float, default=None,
+                        help="with --reward safe: penalty per mg/dL below 70 per hour (default 0.6; "
+                             "0.2 is the old asymmetric value)")
     parser.add_argument("--shield-penalty", type=float, default=None,
                         help="reward penalty each time the safety shield has to change the action "
                              "(env.py default 0.5). Raising it forces the agent to find the dose "
@@ -119,7 +134,7 @@ def main():
         raise SystemExit("--exercise needs --baseline: the learned model is trained on the log, "
                          "which contains no training sessions.")
     if args.libre_csv is None:
-        from load_libre import GLUCOSE_FILE
+        from data_io.load_libre import GLUCOSE_FILE
         args.libre_csv = GLUCOSE_FILE
 
     steps_eval = int(args.eval_days * MINUTES_PER_DAY / DT)
@@ -155,7 +170,14 @@ def main():
     print(f"\n--- {args.eval_days:g} simulated days ---")
     evaluate(model, args, steps_eval)
     if not args.exercise:
-        print("\nThe second line is the real test: the agent has never seen that environment.")
+        # Which of the two lines is the held-out one depends on where the training happened, and
+        # this message used to claim the second one either way. With --baseline the agent is trained
+        # IN env.py, so the simulator line is its score at home and the learned model is the test;
+        # without it the agent is trained in the learned model and the roles are the other way round.
+        held_out = "first" if args.baseline else "second"
+        trained_in = "the simulator env.py" if args.baseline else "the learned model"
+        print(f"\nThe {held_out} line is the real test: the agent was trained in {trained_in}, "
+              f"so only the other environment is one it has never seen.")
 
 
 if __name__ == "__main__":

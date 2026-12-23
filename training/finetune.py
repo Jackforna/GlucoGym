@@ -36,10 +36,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from dataset import build_dataset, load_events
-from env import DT
-from load_libre import GLUCOSE_FILE, load_libre
-from pretrain import FEATURES as SENSOR_FEATURES, GlucoseLSTM, HISTORY_H, HORIZON_H, REPORT_MIN, SCALE, errors, predict
+from data_io.dataset import build_dataset, load_events
+from glucogym.env import DT
+from data_io.load_libre import GLUCOSE_FILE, load_libre
+from training.pretrain import FEATURES as SENSOR_FEATURES, GlucoseLSTM, HISTORY_H, HORIZON_H, REPORT_MIN, SCALE, errors, predict
 
 NIGHT_END_H = 8             # a complete day includes the night after it, until 8:00
 ILLNESS_HOURS = 10          # an "illness" note covers the following hours

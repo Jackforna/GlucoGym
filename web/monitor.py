@@ -48,19 +48,21 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import bolus
+import glucogym.bolus as bolus
 
+# monitor.html sits beside this file; data/ and .env are at the repository root above it
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
 PAGE = os.path.join(HERE, "monitor.html")
-EVENTS = os.path.join(HERE, "data", "events.csv")
-ALARMS = os.path.join(HERE, "data", "alarms.json")
+EVENTS = os.path.join(ROOT, "data", "events.csv")
+ALARMS = os.path.join(ROOT, "data", "alarms.json")
 POLL_SECONDS = 60          # LibreLinkUp updates about once a minute: no point asking more often
 
 # Trend arrows as returned by LibreLinkUp
 TRENDS = {1: "falling fast", 2: "falling", 3: "stable", 4: "rising", 5: "rising fast"}
 
 
-def load_env(path=os.path.join(HERE, ".env")):
+def load_env(path=os.path.join(ROOT, ".env")):
     # Minimal .env reader: KEY=value lines, comments with #
     env = {}
     if os.path.exists(path):
@@ -475,7 +477,7 @@ def make_handler(monitor):
                 # The forecast of doing nothing, and the advice that follows from it: computed at
                 # every poll so the page can warn before glucose crosses a threshold, not after
                 try:
-                    import forecast
+                    import glucogym.forecast as forecast
                     since = datetime.now().astimezone() - timedelta(hours=24)
                     watch = forecast.watch(data.get("current"), data.get("points", []),
                                            read_events(since), bolus.load_settings())

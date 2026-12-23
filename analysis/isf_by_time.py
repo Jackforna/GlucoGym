@@ -31,12 +31,12 @@ import argparse
 import numpy as np
 import pandas as pd
 
-from dataset import load_events
-from env import DT, Gluco_env
-from finetune import event_table
-from finetune_residual import HORIZON_STEPS, fit_parameters, physiology_terms
-from isf_by_day import MIN_INSULIN, MIN_POINTS, fit_isf_one_day
-from load_libre import GLUCOSE_FILE, load_libre
+from data_io.dataset import load_events
+from glucogym.env import DT, Gluco_env
+from training.finetune import event_table
+from training.finetune_residual import HORIZON_STEPS, fit_parameters, physiology_terms
+from analysis.isf_by_day import MIN_INSULIN, MIN_POINTS, fit_isf_one_day
+from data_io.load_libre import GLUCOSE_FILE, load_libre
 
 DEFAULT_BANDS = (0, 6, 11, 15, 20)       # night, dawn, morning, afternoon, evening
 BAND_NAMES = {(0, 6): "night 00-06", (6, 11): "dawn 06-11", (11, 15): "morning 11-15",
