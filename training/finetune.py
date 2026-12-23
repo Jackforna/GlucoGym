@@ -36,6 +36,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+if __package__ in (None, ""):      # launched as a file path instead of with -m
+    import os as _os, sys as _sys       # the repository root is not on sys.path then, so add it
+    _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
 from data_io.dataset import build_dataset, load_events
 from glucogym.env import DT
 from data_io.load_libre import GLUCOSE_FILE, load_libre

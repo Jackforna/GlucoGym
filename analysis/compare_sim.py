@@ -21,6 +21,10 @@ import matplotlib
 import matplotlib.pyplot as plt
 from scipy.stats import wasserstein_distance
 
+if __package__ in (None, ""):      # launched as a file path instead of with -m
+    import os as _os, sys as _sys       # the repository root is not on sys.path then, so add it
+    _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
 from glucogym.env import Gluco_env, load_agent
 from data_io.load_libre import load_libre
 

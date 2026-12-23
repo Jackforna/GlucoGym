@@ -48,6 +48,10 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+if __package__ in (None, ""):      # launched as a file path instead of with -m
+    import os as _os, sys as _sys       # the repository root is not on sys.path then, so add it
+    _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+
 import glucogym.bolus as bolus
 
 # monitor.html sits beside this file; data/ and .env are at the repository root above it
