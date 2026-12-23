@@ -470,6 +470,18 @@ def make_handler(monitor):
             if url.path == "/api/alarms":
                 self._json(load_alarms())
                 return
+            if url.path == "/api/calibration":
+                # Only what is already on disk. Fitting takes about ten seconds and would stall
+                # the page; `python -m glucogym.calibration` is what keeps the file current.
+                from glucogym.calibration import MAX_AGE_H, cached
+                saved = cached()
+                live = {"refitting": _fitting["busy"], "fit_error": _fitting["last_error"]}
+                if saved:
+                    saved = {**saved, "age_h": round((time.time() - saved.get("fitted_at", 0)) / 3600, 1),
+                             "stale": (time.time() - saved.get("fitted_at", 0)) / 3600 >= MAX_AGE_H,
+                             **live}
+                self._json(saved or {"missing": True, **live})
+                return
             if url.path == "/api/meal":
                 try:
                     self._json(get_meal(int(urllib.parse.parse_qs(url.query)["id"][0])))
@@ -508,12 +520,48 @@ def make_handler(monitor):
     return Handler
 
 
+# Whether a fit is running right now, so the page can say so instead of showing a stale number
+# as if it were current. Written by the one thread below and read by the request handlers.
+_fitting = {"busy": False, "last_error": None, "runs": 0}
+
+
+def _calibration_loop(interval_s=900.0):
+    """Keep data/calibration.json current, off the request path.
+
+    The ratios only follow the user if something refits them, and until now nothing did: calibrate()
+    was reachable only by running the module by hand, so a page left open served the same numbers
+    for as long as it ran. The fitting itself takes ten to fifteen seconds and imports torch, which
+    is why it must not happen inside a request -- the first meal logged after a restart would stall
+    the page. A daemon thread instead: calibrate() is already a no-op unless the log changed or the
+    cache aged past MAX_AGE_H, so this loop costs nothing on the runs where there is nothing to do.
+    An exception here must never take the server down, so it is caught, remembered for the page,
+    and tried again at the next tick.
+    """
+    from glucogym.calibration import calibrate
+    while True:
+        try:
+            _fitting["busy"] = True
+            calibrate()
+            _fitting["last_error"] = None
+            _fitting["runs"] += 1
+        except Exception as e:                       # a failed fit is not a reason to stop serving
+            _fitting["last_error"] = f"{type(e).__name__}: {e}"
+            print(f"  calibration: {_fitting['last_error']}")
+        finally:
+            _fitting["busy"] = False
+        time.sleep(interval_s)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Local glucose monitor connected to LibreLinkUp")
     parser.add_argument("--demo", action="store_true", help="simulated data, no account needed")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--host", default="127.0.0.1",
                         help="0.0.0.0 to open the page from other devices on the same network")
+    parser.add_argument("--no-calibrate", action="store_true",
+                        help="do not refit the carb ratios in the background")
+    parser.add_argument("--calibrate-every", type=float, default=15.0,
+                        help="minutes between checks that the ratios are still current")
     args = parser.parse_args()
 
     client = None
@@ -525,8 +573,15 @@ def main():
         client = LibreLinkUp(env["LLU_EMAIL"], env["LLU_PASSWORD"], env.get("LLU_REGION"),
                              env.get("LLU_VERSION", "4.16.0"))
 
+    if not args.no_calibrate:
+        threading.Thread(target=_calibration_loop, args=(args.calibrate_every * 60,),
+                         daemon=True).start()     # daemon: Ctrl+C must not wait for a fit to end
+
     server = ThreadingHTTPServer((args.host, args.port), make_handler(Monitor(client)))
     print(f"Glucose monitor running: open http://localhost:{args.port}  (Ctrl+C to stop)")
+    if not args.no_calibrate:
+        print(f"  carb ratios refitted in the background, checked every "
+              f"{args.calibrate_every:g} min")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

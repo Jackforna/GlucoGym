@@ -63,7 +63,7 @@ ISF_BOUNDS = (20.0, 70.0)       # mg/dL per unit of rapid-acting insulin
 CR_BOUNDS = (1.0, 4.0)          # mg/dL per gram of carbohydrate
 
 
-def physiology_terms(df, ev, env, horizon=HORIZON_STEPS):
+def physiology_terms(df, ev, env, horizon=HORIZON_STEPS, keep_kinds=("carbs", "fpu")):
     """
     How much the physiology of env.py expects glucose to change over the next `horizon` steps,
     using ONLY the events that already happened (an agent cannot know the future ones).
@@ -73,6 +73,16 @@ def physiology_terms(df, ev, env, horizon=HORIZON_STEPS):
         insulin_term[i, k-1]  units that act between step i and step i+k      -> multiply by ISF
     so that  physiology(i, k) = CR * carb_term - ISF * insulin_term.
     Keeping the two apart makes it possible to fit CR and ISF by least squares.
+
+    `keep_kinds` chooses which components of a meal go into the carbohydrate term. By default both,
+    which is what the simulator models: meal_components returns the sugars and the complex carbs as
+    'carbs' and the fat-and-protein share, converted to its carbohydrate equivalent, as 'fpu'. The
+    units of CR follow that choice, and so do the units of ISF/CR. With both kinds it is grams of
+    carbohydrate EQUIVALENT per unit, not grams of carbohydrate: a dinner of 78 g with 6.8 FPU
+    counts as 105 g. Anything that multiplies a meal's dietary carbohydrates by that ratio is
+    mixing two different quantities, and the error grows with the fat and protein of the meal.
+    Pass ("carbs",) to fit a ratio in grams of dietary carbohydrate, which is what a bolus
+    calculator that handles fat and protein separately actually needs.
     """
     n = len(df)
     t0 = df.index[0]
@@ -110,8 +120,8 @@ def physiology_terms(df, ev, env, horizon=HORIZON_STEPS):
         else:
             parts = env.meal_components(*(float(np.nan_to_num(m[c])) for c in macro))
         age = offsets - start * DT
-        for _, grams, theta, _ in parts:
-            if grams <= 0:
+        for _, grams, theta, kind in parts:
+            if grams <= 0 or kind not in keep_kinds:
                 continue
             absorbed = np.array([absorbed_fraction(a, theta) if a >= 0 else 0.0 for a in age])
             accumulate(grams * absorbed, start, carb_term, +1.0)

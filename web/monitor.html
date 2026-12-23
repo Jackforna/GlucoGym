@@ -117,6 +117,25 @@
   .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 12px;
               margin-top: 10px; align-items: end; }
   .ok { color: var(--ok); font-size: 13px; }
+  .calib { padding: 4px 2px 2px; }
+  .calib-chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; margin-left: 6px;
+                background: rgba(255,255,255,.08); color: var(--muted); }
+  .calib-chip.ready { background: rgba(94,198,124,.16); color: var(--ok); }
+  .calib-row { display: flex; gap: 10px; align-items: baseline; padding: 7px 0;
+               border-bottom: 1px solid rgba(255,255,255,.06); }
+  .calib-row:last-child { border-bottom: 0; }
+  .calib-row .kind { min-width: 84px; font-weight: 600; }
+  .calib-row .val { min-width: 96px; }
+  .calib-row .why { color: var(--muted); font-size: 13px; }
+  .calib-row .state { font-size: 12px; padding: 1px 8px; border-radius: 999px; white-space: nowrap;
+                      align-self: flex-start;
+                      background: rgba(255,255,255,.08); color: var(--muted); }
+  .calib-row .state.ready { background: rgba(94,198,124,.16); color: var(--ok); }
+  .calib-row .state.moving { background: rgba(255,186,94,.16); color: var(--high); }
+  .calib-row.calib-split .kind { font-weight: 400; font-size: 13px; opacity: .8; min-width: 150px; }
+  .calib-row.calib-split { padding-left: 10px; }
+  .calib-row.calib-back { padding-top: 0; border-bottom: 0; }
+  .calib-row.calib-back .why { font-size: 12px; opacity: .72; }
   @media (max-width: 640px) { .results { grid-template-columns: 1fr; } }
   footer { color: var(--muted); font-size: 12px; margin-top: 14px; }
   h2 { font-size: 16px; margin: 0 0 12px; font-weight: 600; }
@@ -276,7 +295,7 @@
         <div class="note" id="std_note"></div>
       </div>
       <div class="result">
-        <h3>GlucoGym agent <span class="tag">decides the dose</span></h3>
+        <h3>GlucoGym agent <span class="tag" id="agent_tag">decides the dose</span></h3>
         <div class="dose" id="ag_dose">--</div>
         <div class="rows" id="ag_rows"></div>
         <div class="note">The agent injects in instalments, deciding again every 20–40 minutes: the
@@ -311,6 +330,15 @@
         <label>ISF (mg/dL per U)<input id="s_isf" type="number" min="5" max="200" step="1"></label>
         <label>Target (mg/dL)<input id="s_target" type="number" min="80" max="160" step="5" value="110"></label>
         <div><button class="secondary" id="save_settings">Save settings</button> <span class="ok" id="s_msg"></span></div>
+      </div>
+    </details>
+
+    <details id="calib_box">
+      <summary>Ratios learned from your own log <span class="calib-chip" id="calib_chip"></span></summary>
+      <div class="calib">
+        <p class="hint" id="calib_head">Loading…</p>
+        <div id="calib_rows" class="rows"></div>
+        <p class="note" id="calib_foot"></p>
       </div>
     </details>
   </div>
@@ -749,6 +777,64 @@ function mealInput() {
   return m;
 }
 
+async function loadCalibration() {
+  let c;
+  try { c = await (await fetch("/api/calibration", { cache: "no-store" })).json(); }
+  catch (e) { $("calib_head").textContent = "Could not read the calibration."; return; }
+
+  const chip = $("calib_chip"), head = $("calib_head"), foot = $("calib_foot");
+  if (!c || c.missing) {
+    chip.textContent = c && c.refitting ? "working it out…" : "not run yet";
+    chip.className = "calib-chip";
+    head.textContent = c && c.refitting
+      ? "Working the ratios out from your log for the first time. This takes a few seconds; "
+        + "reopen this to see them."
+      : "No ratios yet. The monitor refits them in the background, so leave it running — or run "
+        + "python -m glucogym.calibration once.";
+    $("calib_rows").innerHTML = "";
+    foot.textContent = c && c.fit_error ? "Last attempt failed: " + c.fit_error : "";
+    return;
+  }
+  const ready = Object.keys(c.ready || {});
+  chip.textContent = ready.length ? `${ready.join(", ")} in use` : "none ready yet";
+  chip.className = "calib-chip" + (ready.length ? " ready" : "");
+  head.textContent = `Overall ${c.global.g_per_U} g per unit, ISF ${c.global.ISF_mgdl_per_U} `
+    + `mg/dL per U, from meals between ${c.fitted_from} and ${c.fitted_to}.`;
+
+  const box = $("calib_rows"); box.innerHTML = "";
+  for (const [kind, g] of Object.entries(c.groups || {})) {
+    const row = document.createElement("div");
+    // A derived group is a comparison, never something the calculator doses with
+    row.className = "calib-row" + (g.derived_from ? " calib-split" : "");
+    const moving = g.moving && g.moving.known && g.moving.moved;
+    const state = g.status === "ready" ? "ready" : (moving ? "moving" : "");
+    const label = g.status === "ready" ? "in use" : (g.status === "waiting" ? "not yet" : g.status);
+    row.innerHTML = `<span class="kind">${kind}</span>`
+      + `<span class="val">${g.g_per_U ? g.g_per_U + " g/U" : "–"}</span>`
+      + `<span class="state ${state}">${g.derived_from ? "compare" : label}</span>`
+      + `<span class="why">${g.why || ""}${moving ? " · " + g.moving.why : ""}</span>`;
+    box.appendChild(row);
+    // How long it takes to come back, which the ratio does not say
+    const r = g.recovery;
+    if (r) {
+      const back = document.createElement("div");
+      back.className = "calib-row calib-back";
+      back.innerHTML = `<span class="kind"></span><span class="val"></span>`
+        + `<span class="why">peak at ${r.peak_h} h · ${r.fast_back} of ${r.fast_of} back within `
+        + `2 h · ${r.fastest_h ? "quickest " + r.fastest_h + " h" : "never seen all the way back"}`
+        + ` · ${r.returned}/${r.watched} timed to the end</span>`;
+      box.appendChild(back);
+    }
+  }
+  const age = c.age_h == null ? "" : ` Worked out ${c.age_h < 1 ? "less than an hour" :
+    Math.round(c.age_h) + " hours"} ago${c.stale ? ", and due to be redone" : ""}.`;
+  const now = c.refitting ? " Being refitted right now from the meals you have logged since."
+    : (c.fit_error ? " The last refit failed: " + c.fit_error : "");
+  foot.textContent = "Nothing here is final: only the last " + c.recent_days + " days of meals are"
+    + " used, so the ratios follow you as they drift." + age + now
+    + " Numbers your log supports, to show a diabetologist — never a dose.";
+}
+
 async function loadSettings() {
   const s = await (await fetch("/api/settings")).json();
   if (s.carb_ratio) $("s_carb_ratio").value = s.carb_ratio;
@@ -801,10 +887,25 @@ $("calc").onclick = async () => {
         ["its plan (simulated)", sched],
         ["sugar suggested", g.sugar_g ? `${g.sugar_g} g` : "none"],
       ]);
-      if (g.outside_training) a.warnings.push(
-        `Your settings (ISF ${g.patient.isf}, ${g.patient.cr_mgdl_per_g} mg/dL per g of carbs) are outside the ` +
-        `virtual patients the agent was trained on (ISF ${g.patient.isf_range.join("–")}, ` +
-        `${g.patient.cr_range.join("–")} mg/dL per g): its dose is an extrapolation and is not reliable.`);
+      // The badge must not claim the agent decides anything when its number has been set aside
+      const tag = $("agent_tag");
+      if (tag) {
+        tag.textContent = g.outside_training ? "not used here — unreliable" : "decides the dose";
+        tag.style.background = g.outside_training ? "rgba(255,110,110,.18)" : "";
+        tag.style.color = g.outside_training ? "var(--low)" : "";
+      }
+      if (g.outside_training) {
+        // Report what was ASKED for, not the clamped value: saying "3.2 is outside 0.8-3.2" reads
+        // as nonsense, and the number that matters is the one the fit actually produced.
+        const want = g.patient.asked_for || g.patient;
+        a.warnings.push(
+          `Your ratios (ISF ${want.isf}, ${want.cr_mgdl_per_g} mg/dL per g of carbs) are outside the ` +
+          `virtual patients the agent was trained on (ISF ${g.patient.isf_range.join("–")}, ` +
+          `${g.patient.cr_range.join("–")} mg/dL per g). Its plan below was computed on a patient ` +
+          `held at the edge of that range and is NOT reliable — it is shown for comparison only, ` +
+          `and the suggestion above comes from the forecast instead. The agent needs retraining ` +
+          `over a range that covers you.`);
+      }
     }
     showScenarios(a.scenarios);
     $("results").style.display = "grid";
@@ -857,6 +958,7 @@ $("log").onclick = async () => {
 };
 
 loadSettings();
+loadCalibration();
 
 // ---------- Meal page: open, edit and save one meal of the log ----------
 const MEAL_NAMES = ["breakfast", "lunch", "dinner", "snack"];

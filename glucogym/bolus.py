@@ -31,6 +31,7 @@ if __package__ in (None, ""):      # launched as a file path instead of with -m
     import os as _os, sys as _sys       # the repository root is not on sys.path then, so add it
     _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
+from glucogym.calibration import cached, carb_ratio_for, settings_for
 from glucogym.env import DT, Gluco_env, absorbed_fraction, insulin_on_board
 
 # The package lives one folder below the repository root, where data/ and the agents are
@@ -85,8 +86,11 @@ def active_events(events, now, insulin_peak, hours=12):
     return boluses, meals, iob
 
 
-def standard_calculator(meal, bg, iob, s):
-    meal_u = meal["carbs_g"] / s["carb_ratio"]
+def standard_calculator(meal, bg, iob, s, kind=None):
+    # The ratio this meal is dosed with: its own once calibration.py says that one is ready,
+    # the global one until then. Passing kind=None keeps the old behaviour for existing callers.
+    cr = carb_ratio_for(kind, cached(), s["carb_ratio"]) if kind else s["carb_ratio"]
+    meal_u = meal["carbs_g"] / cr
     correction = (bg - s["target"]) / s["isf"]
     raw = meal_u + correction - iob
     dose = max(0.0, np.floor(raw / DOSE_STEP) * DOSE_STEP)
@@ -94,7 +98,7 @@ def standard_calculator(meal, bg, iob, s):
     fpu = (4 * meal["protein_g"] + 9 * meal["fat_g"]) / 100
     return {
         "meal_U": round(meal_u, 2), "correction_U": round(correction, 2), "iob_U": round(iob, 2),
-        "dose_U": float(dose), "raw_U": round(raw, 2),
+        "dose_U": float(dose), "raw_U": round(raw, 2), "carb_ratio_used": round(cr, 1),
         "fpu": round(fpu, 1), "fpu_carb_equiv_g": round(fpu * 10, 0),
     }
 
@@ -111,8 +115,21 @@ def build_env(meal, bg, trend, boluses, meals, now, s, minutes_to_meal=0):
     # Rebuild the environment state from the real data: the patient as the agent would see him now
     env = Gluco_env(randomize_patient=False)
     env.reset(seed=0)
-    env.ISF = s["isf"]
-    env.CR_factor = s["isf"] / s["carb_ratio"]          # mg/dL per gram, as in the simulator
+    # The patient handed to the agent is CLAMPED to the range it was trained on, and the real
+    # values are kept beside it. This is not cosmetic: asked to plan for a patient outside that
+    # range the policy does not degrade gently, it breaks. With the fitted breakfast pair
+    # (ISF 30.2, 8.0 g/U -> 3.77 mg/dL per gram against a trained maximum of 3.2) its plan went
+    # from 5.0 U to 24.5 U and from 12 g of rescue sugar to 117 g -- a dose that would be
+    # dangerous, paired with sugar to catch the fall it causes. Clamping moves the simulated
+    # patient toward LESS carbohydrate sensitivity than the fit found, so the agent plans for a
+    # smaller rise and errs downward, which is the safe direction. The calculator is untouched and
+    # still uses the fitted pair; `clamped` says this happened so the page can refuse to present
+    # the agent's number as a suggestion.
+    env.ISF = min(max(s["isf"], env.ISF_range[0]), env.ISF_range[1])
+    cr_factor = s["isf"] / s["carb_ratio"]              # mg/dL per gram, as in the simulator
+    env.CR_factor = min(max(cr_factor, env.CR_range[0]), env.CR_range[1])
+    env.clamped = (env.ISF != s["isf"]) or (env.CR_factor != cr_factor)
+    env.asked_for = {"isf": s["isf"], "cr_mgdl_per_g": round(cr_factor, 2)}
     env.t = 0
     env.start_minute = (now.hour * 60 + now.minute) // DT * DT
     env.cgm = env.gluco_level = bg
@@ -151,13 +168,15 @@ def agent_advice(meal, bg, trend, boluses, meals, now, s, minutes_to_meal=0):
     # These are the ranges of env.py. An agent trained with train_mb.py --randomize saw a different
     # set, centred on the ISF and CR fitted to the real data, so for those agents this flag is only
     # a rough guide: the ranges actually used are the ones printed by the training run.
-    trained = (env.ISF_range[0] <= env.ISF <= env.ISF_range[1]) and (env.CR_range[0] <= env.CR_factor <= env.CR_range[1])
+    trained = not getattr(env, "clamped", False)
     return {"dose_U": float(shielded), "requested_U": dose, "sugar_g": float(sugar_s),
             "shield_changed": bool(shielded != dose or sugar_s != sugar),
             "injections_left": int(env._injections_left()),
             "outside_training": not trained,
             "patient": {"isf": env.ISF, "cr_mgdl_per_g": round(env.CR_factor, 2),
-                        "isf_range": env.ISF_range, "cr_range": env.CR_range}}
+                        "isf_range": env.ISF_range, "cr_range": env.CR_range,
+                        "asked_for": getattr(env, "asked_for", None),
+                        "clamped": bool(getattr(env, "clamped", False))}}
 
 
 FPU_DELAY_MIN = 150.0       # env.theta_fpu: when the fat-protein rise is at its strongest
@@ -240,10 +259,29 @@ def agent_plan(meal, bg, trend, boluses, meals, now, s, minutes_to_meal=0, hours
             "simulated": True}
 
 
+def calibration_note(kind, cal, cr_used):
+    """What the page should tell the user about where this ratio came from, and what is still
+    missing. None when there is no calibration on disk yet."""
+    if not cal:
+        return None
+    group = (cal.get("groups") or {}).get(kind)
+    note = {"meal": kind or None, "carb_ratio_used": round(cr_used, 1),
+            "global_g_per_U": cal["global"]["g_per_U"],
+            "ready": sorted((cal.get("ready") or {}).keys()),
+            "waiting": {k: v.get("needs") for k, v in (cal.get("groups") or {}).items()
+                        if v.get("status") == "waiting" and v.get("needs")}}
+    if group:
+        note["status"] = group.get("status")
+        note["why"] = group.get("why")
+    return note
+
+
 def advice(meal, current, points, events, minutes_to_meal=0, exercise_soon=False):
     s = load_settings()
     if not all(k in s for k in ("carb_ratio", "isf", "target")):
         return {"error": "Set carb ratio, ISF and target first (Settings)."}
+    # Which meal this is, before the dict is stripped to its numbers: it selects the ratio
+    kind = str(meal.get("name") or "").strip().lower()
     meal = {k: max(0.0, float(meal.get(k) or 0)) for k in ("carbs_g", "sugars_g", "protein_g", "fat_g", "fiber_g")}
     meal["sugars_g"] = min(meal["sugars_g"], meal["carbs_g"])
     if current is None:
@@ -270,11 +308,19 @@ def advice(meal, current, points, events, minutes_to_meal=0, exercise_soon=False
     if not events:
         warnings.append("No events in data/events.csv: insulin on board is counted as 0.")
 
-    std = standard_calculator(meal, bg, iob, s)
+    # One ratio for the whole answer. The calculator, the agent and the scenarios all read it
+    # from `s`, so swapping it here is what keeps the three of them saying the same thing.
+    cal = cached()
+    # The fitted pair, not just the ratio: see settings_for. One swap, so the calculator, the agent
+    # and the scenarios below all describe the same patient.
+    s = settings_for(kind, cal, s)
+    cr_used = s["carb_ratio"]
+    std = standard_calculator(meal, bg, iob, s, kind)
     if bg < LOW_BG:
         std["dose_U"] = 0.0
     out = {"glucose": bg, "trend_mgdl_h": round(trend), "reading_age_min": round(age),
-           "standard": std, "warnings": warnings, "settings": s}
+           "standard": std, "warnings": warnings, "settings": s,
+           "calibration": calibration_note(kind, cal, cr_used)}
 
     # The agent decides the dose; the forecast is the envelope it is not allowed to leave.
     # Its plan, not its first instalment, is what compares with a pen bolus: in env.py the agent
@@ -299,6 +345,14 @@ def advice(meal, current, points, events, minutes_to_meal=0, exercise_soon=False
                             f"{state['insulin_delay_min']:.0f} minutes late. On this log that "
                             f"mostly means the glucose is high, not that the insulin is slow, so "
                             f"the dose below does not take it into account.")
+        # An agent asked to plan for a patient it was never trained on does not merely lose
+        # accuracy: on the fitted breakfast pair its plan was 19.5 U with 117 g of rescue sugar,
+        # against 7.3 U from the calculator. Its number stays on the page, because hiding it would
+        # hide the problem, but it must not be what the page suggests: with agent_U left out the
+        # scenarios fall back to the forecast's own choice, the lowest peak that stays above the
+        # floor. Retraining over a range that covers this patient is the real fix.
+        if (out.get("agent") or {}).get("patient", {}).get("clamped"):
+            plan_U = None
         out["scenarios"] = forecast.scenarios(state, meal, s, env, agent_U=plan_U,
                                               agent_later=agent_later)
         out["no_action"] = forecast.curve(state)
