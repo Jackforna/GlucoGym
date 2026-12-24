@@ -34,7 +34,12 @@ from glucogym.model_env import LSTMGlucoEnv, rollout, show
 # Range of virtual patients for --randomize, as a multiple of the parameters fitted to the data.
 # Wide upwards on the insulin sensitivity, because the fit is biased downwards.
 RANDOMIZE_ISF = (0.8, 2.5)
-RANDOMIZE_CR = (0.8, 1.6)
+# Wide upwards on the carbohydrate side too, and for a reason that only appeared once the ratio was
+# fitted PER MEAL. `cr` here is fitted over the whole log and comes out near 1.0 mg/dL per gram, so
+# a 1.6 ceiling trained the agent on 0.8-1.6 -- while breakfast alone fits at 3.7. Asked to plan
+# for that patient the policy saturated: 24.5 U with 117 g of rescue sugar, and widening
+# env.CR_range did nothing because this line overwrites it.
+RANDOMIZE_CR = (0.8, 4.0)
 
 
 def make_env(args, seed=0):

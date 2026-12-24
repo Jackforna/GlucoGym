@@ -173,7 +173,11 @@ class Gluco_env(gym.Env):
         # and CR_factor 1.0, that is below the bottom of the ranges used until now (25 and 1.6).
         # An agent that has never seen a patient this resistant can only extrapolate on him.
         self.ISF_range = (15.0, 60.0)
-        self.CR_range = (0.8, 3.2)
+        # Up to 4.5 and not 3.2: the per-meal fit on the real log puts breakfast at 3.77
+        # mg/dL per gram (8.0 g/U with an ISF of 30.2). With the old ceiling that patient was
+        # outside anything the agent had ever seen, and the agent answered a 50 g breakfast
+        # with 24.5 U and 117 g of rescue sugar.
+        self.CR_range = (0.8, 4.5)
         self.insulin_peak_range = (60.0, 90.0)
 
         # --- PARAMETERS TO CALIBRATE WITH REAL DATA (load_libre.py and compare_sim.py) ---

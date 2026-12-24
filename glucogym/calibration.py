@@ -76,10 +76,16 @@ KINDS = {"breakfast": "breakfast|colazione", "lunch": "lunch|pranzo", "dinner": 
 def _fit_all(events_path, libre_csv, window_h, recent_days):
     """The fitting itself. Imported here, not at module level: it pulls in torch and the training
     code, and bolus.py must stay light enough to answer a web request."""
+    # analysis.parameters BEFORE numpy and pandas, and before anything that pulls them in: on
+    # Windows torch has to be imported before them or loading c10.dll fails with WinError 1114, and
+    # analysis.parameters is what imports torch (it does so first thing, for exactly this reason).
+    # Importing it after numpy here was enough to break `python -m glucogym.calibration` on Windows
+    # while the same code ran fine on Linux, where the order does not matter.
+    from analysis.parameters import fit_both, half_noise, meal_windows, windows
+
     import numpy as np
     import pandas as pd
 
-    from analysis.parameters import fit_both, half_noise, meal_windows, windows
     from analysis.recovery import kaplan_meier, measure, observable, returned_by
     from data_io.dataset import load_events
     from data_io.load_libre import load_libre
@@ -287,6 +293,12 @@ def calibrate(events_path=EVENTS, libre_csv=None, cache=CACHE, force=False, wind
     written once would keep answering with a window that no longer matches the calendar. Nothing
     here is ever final: every run replaces the value and files the old one under `history`.
     """
+    # FIRST, before any import that pulls in numpy or pandas -- load_libre on the next line does.
+    # On Windows torch has to be loaded before them or c10.dll fails with WinError 1114. It is not
+    # at module level because bolus.py imports this module to answer every web request and must stay
+    # light; that path goes through cached(), which is plain json and never reaches here.
+    import torch  # noqa: F401  (imported for its side effect on Windows)
+
     from data_io.load_libre import GLUCOSE_FILE
     libre_csv = libre_csv or os.path.join(ROOT, GLUCOSE_FILE)
     stamp = max((os.path.getmtime(p) for p in (events_path, libre_csv) if os.path.exists(p)),

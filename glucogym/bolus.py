@@ -39,6 +39,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SETTINGS = os.path.join(ROOT, "data", "settings.json")
 MODEL = os.path.join(ROOT, "ppo_tight2")  # the agent the page asks; see agent_backtest.py
+
+# How many times the standard calculator's own answer the agent's plan may be before it is treated
+# as nonsense rather than as a different opinion. The range check below it is not enough on its
+# own: widening env.CR_range so that a fitted patient fits inside it makes `clamped` False, and
+# the very plan the range check was there to stop becomes the suggestion again. This one does not
+# depend on the range at all, so it keeps working whatever the agent was trained on.
+SANE_PLAN_FACTOR = 2.0
 DOSE_STEP = 0.5            # pens: half units
 LOW_BG = 70.0              # mg/dL: below this, no insulin
 CAUTION_BG = 90.0          # mg/dL: below this, the shield blocks insulin in the simulator too
@@ -290,9 +297,11 @@ def advice(meal, current, points, events, minutes_to_meal=0, exercise_soon=False
     now = datetime.now().astimezone()
     bg = float(current["mgdl"])
     age = minutes_ago(datetime.fromisoformat(current["t"]), now)
-    recent = [p for p in points if 0 <= minutes_ago(datetime.fromisoformat(p["t"]), now) <= 20]
-    trend = (bg - recent[0]["mgdl"]) / max(minutes_ago(datetime.fromisoformat(recent[0]["t"]), now) - age, 5) * 60 \
-        if len(recent) >= 2 else 0.0
+    # The same estimator the page's own forecast uses, and for the same reason: a two-point
+    # difference against the oldest reading still inside a fixed window jumps whenever that reading
+    # falls out of it, and the trend feeds both the calculator and the agent.
+    import glucogym.forecast as _forecast
+    trend = _forecast.recent_slope(points, now, minutes_ago, bg if age <= 5 else None)
 
     env = Gluco_env()
     boluses, meals, iob = active_events(events, now, env.insulin_peak)
@@ -313,8 +322,32 @@ def advice(meal, current, points, events, minutes_to_meal=0, exercise_soon=False
     cal = cached()
     # The fitted pair, not just the ratio: see settings_for. One swap, so the calculator, the agent
     # and the scenarios below all describe the same patient.
+    s_day = dict(s)                     # the whole-day patient, before the meal's own pair
     s = settings_for(kind, cal, s)
     cr_used = s["carb_ratio"]
+    # The agent is NOT handed the meal's pair as if it were the patient. A meal ratio belongs to the
+    # meal, not to the person: handing the breakfast pair (8.0 g/U) to the simulator describes
+    # someone EVERY one of whose meals behaves like this one, who would need 29 U a day for the 233 g
+    # the simulator feeds him against 12 U for this patient -- more than twice the insulin, and 13 U
+    # more than the 16.5 this log actually records for 250 g. That patient does not exist, and no
+    # agent is trained on him: ppo_wide scores 99.6% on the whole-day pair and 1.2% on the breakfast
+    # one, eating 416 g of rescue sugar a day. Clamping only hid it.
+    #
+    # So the patient stays the whole-day one and the MEAL carries its own sensitivity, scaled into
+    # grams: a 50 g breakfast at 8.0 g/U is, for a patient who doses 19.2 g/U, the same question as
+    # 120 g of ordinary carbohydrate. The meal dose is identical (120/19.2 = 50/8.0 = 6.25 U) and
+    # the agent never leaves the range it was trained on. Only carbohydrate is scaled, because the
+    # per-meal fit is made on dietary carbohydrate alone (keep_kinds in finetune_residual.py).
+    #
+    # What this trades away: the correction part of the agent's dose now uses the whole-day ISF
+    # instead of the meal's fitted one. That is the right side to give up. The fit pins the RATIO
+    # far better than either level -- cutting the lunch group in half moved CR by 1.60x and ISF by
+    # 1.56x, the same factor -- so the ratio is the part worth carrying into the meal, and the level
+    # is the part worth keeping from the whole log. The calculator still uses the fitted pair.
+    meal_scale = float(s_day["carb_ratio"]) / float(s["carb_ratio"]) if s["carb_ratio"] else 1.0
+    meal_agent = dict(meal)
+    meal_agent["carbs_g"] = meal["carbs_g"] * meal_scale
+    meal_agent["sugars_g"] = min(meal["sugars_g"] * meal_scale, meal_agent["carbs_g"])
     std = standard_calculator(meal, bg, iob, s, kind)
     if bg < LOW_BG:
         std["dose_U"] = 0.0
@@ -327,8 +360,12 @@ def advice(meal, current, points, events, minutes_to_meal=0, exercise_soon=False
     # injects in instalments every 20-40 minutes, so one question gives one instalment.
     plan_U, agent_later = None, (0.0, 0)
     try:
-        out["agent"] = agent_advice(meal, bg, trend, boluses, meals, now, s, minutes_to_meal)
-        out["agent_plan"] = agent_plan(meal, bg, trend, boluses, meals, now, s, minutes_to_meal)
+        out["agent"] = agent_advice(meal_agent, bg, trend, boluses, meals, now, s_day, minutes_to_meal)
+        out["agent_plan"] = agent_plan(meal_agent, bg, trend, boluses, meals, now, s_day, minutes_to_meal)
+        if abs(meal_scale - 1.0) > 0.01:
+            out["agent"]["meal_scaled"] = {"factor": round(meal_scale, 2),
+                                           "carbs_g": round(meal_agent["carbs_g"], 1),
+                                           "patient_g_per_U": round(float(s_day["carb_ratio"]), 1)}
         plan_U = out["agent_plan"]["with_meal_U"]
         agent_later = (out["agent_plan"]["fpu_U"], out["agent_plan"]["fpu_delay_min"])
     except Exception as e:
@@ -351,7 +388,17 @@ def advice(meal, current, points, events, minutes_to_meal=0, exercise_soon=False
         # hide the problem, but it must not be what the page suggests: with agent_U left out the
         # scenarios fall back to the forecast's own choice, the lowest peak that stays above the
         # floor. Retraining over a range that covers this patient is the real fix.
+        sane_ceiling = SANE_PLAN_FACTOR * max(
+            std["meal_U"] + max(std.get("correction_U") or 0, 0), 1.0)
         if (out.get("agent") or {}).get("patient", {}).get("clamped"):
+            plan_U = None
+        elif plan_U is not None and out["agent_plan"]["total_U"] > sane_ceiling:
+            warnings.append(
+                f"The agent plans {out['agent_plan']['total_U']:.1f} U against the calculator's "
+                f"{std['meal_U'] + max(std.get('correction_U') or 0, 0):.1f} U. That is more than "
+                f"{SANE_PLAN_FACTOR:.0f} times as much, so it is not what the page suggests here.")
+            out["agent"].setdefault("patient", {})["clamped"] = True
+            out["agent"]["outside_training"] = True
             plan_U = None
         out["scenarios"] = forecast.scenarios(state, meal, s, env, agent_U=plan_U,
                                               agent_later=agent_later)

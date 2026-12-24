@@ -38,6 +38,10 @@ from glucogym.env import DT, Gluco_env, absorbed_fraction, insulin_on_board
 
 HORIZON_MIN = 180.0          # how far ahead the forecast goes
 TREND_HALF_LIFE = 45.0       # minutes: how long the unexplained part of the trend keeps going
+TREND_WINDOW = 30.0          # minutes of recent glucose the slope is fitted on
+TREND_MIN_SPAN = 10.0        # minutes: below this the readings are too close to carry a slope
+TREND_MIN_POINTS = 3         # a slope from two points is a difference, not a trend
+MAX_TREND = 150.0            # mg/dL per hour: beyond this it is sensor noise, not physiology
 DOSE_STEP = 0.5              # pens: half units
 HYPO_FLOOR = 70.0            # mg/dL: a scenario that goes below this is flagged
 SAFE_FLOOR = 85.0            # mg/dL: what the prudent scenario is built to stay above
@@ -105,6 +109,46 @@ def estimate_insulin_delay(state, history, now_bg=None):
     best = min(np.arange(0.0, MAX_DELAY_MIN + 1, 5.0), key=replay)
     gain = replay(0.0) - replay(best)          # how much the delay explains that zero does not
     return float(best), float(gain)
+
+
+def recent_slope(points_history, now, minutes_ago, bg=None):
+    """The slope of the recent glucose, in mg/dL per hour.
+
+    Fitted by weighted least squares over the last `TREND_WINDOW` minutes, with the weight of a
+    reading halving every 20 minutes, so the newest part of the window decides most of it.
+
+    It replaces a two-point difference between the current reading and the oldest one still inside
+    a hard window. That difference moves in jumps: when the oldest reading falls out of the window
+    the baseline changes abruptly, and with it the slope. The slope is then carried forward with a
+    half-life of `TREND_HALF_LIFE`, which multiplies it by about 1.05 hours, so every 100 mg/dL per
+    hour of slope error becomes 105 mg/dL on the predicted peak. Two forecasts two minutes apart,
+    on the same reading, could differ by more than 100 mg/dL -- and the dose suggested with them.
+
+    Three guards: at least `TREND_MIN_POINTS` readings, a real span of at least `TREND_MIN_SPAN`
+    minutes, and the result clipped to +/-`MAX_TREND`, which is well past anything physiological.
+    Zero when there is not enough to fit, which makes the forecast pure physiology rather than an
+    extrapolation of noise.
+    """
+    window = []
+    for p in points_history:
+        try:
+            a = minutes_ago(datetime.fromisoformat(p["t"]), now)
+            value = float(p["mgdl"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if 0 <= a <= TREND_WINDOW:
+            window.append((a, value))
+    if bg is not None and not any(abs(a) < 1e-9 for a, _ in window):
+        window.append((0.0, float(bg)))
+    if len(window) < TREND_MIN_POINTS:
+        return 0.0
+    ages = np.array([a for a, _ in window])
+    if ages.max() - ages.min() < TREND_MIN_SPAN:
+        return 0.0
+    values = np.array([v for _, v in window])
+    weights = 0.5 ** (ages / 20.0)
+    slope = np.polyfit(-ages, values, 1, w=weights)[0] * 60      # -ages: time forward, not back
+    return float(np.clip(slope, -MAX_TREND, MAX_TREND))
 
 
 def build_state(bg, trend, boluses, meals, settings, exercise_soon=False, env=None, history=None):
@@ -419,12 +463,7 @@ def watch(current, points_history, events, settings, now=None, exercise_soon=Fal
     now = now or datetime.now().astimezone()
     bg = float(current["mgdl"])
     age = bolus.minutes_ago(datetime.fromisoformat(current["t"]), now)
-    recent = [p for p in points_history
-              if 0 <= bolus.minutes_ago(datetime.fromisoformat(p["t"]), now) <= 20]
-    trend = 0.0
-    if len(recent) >= 2:
-        first_age = bolus.minutes_ago(datetime.fromisoformat(recent[0]["t"]), now)
-        trend = (bg - recent[0]["mgdl"]) / max(first_age - age, 5) * 60
+    trend = recent_slope(points_history, now, bolus.minutes_ago, bg if age <= 5 else None)
 
     env = Gluco_env()
     boluses, meals, _ = bolus.active_events(events, now, env.insulin_peak)
